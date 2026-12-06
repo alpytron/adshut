@@ -143,8 +143,11 @@ scans days whose recording changed and templates not yet checked against a day; 
 grew (today) is scanned from where the last run stopped. The day cache stores features as
 float16 in raw arrays; a day that only grew is extended in place (features for the new frames
 only), so a run no longer rewrites today's timeline. A pending first sighting waits up to 5
-days and is only retried against footage recorded since its last check. The unit has
-`IOAccounting=yes`: `systemctl --user show adshut-learn -p IOReadBytes -p IOWriteBytes`. The systemd
+days and is only retried against footage recorded since its last check. Measured on the
+template server (2-core Celeron J1800): a normal run while the TV is on takes about 17 s
+(27 s CPU, 93 MB peak, no disk reads, 3 MB written). The unit sets `IOAccounting=yes`, which
+only reports for user services where the io controller is delegated; otherwise read
+`/proc/<pid>/io` while it runs. The systemd
 unit caps the learner at 1.5 GB without swap.
 
 A learner run publishes the library index once, at its end, so TVs never download templates
