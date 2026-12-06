@@ -90,7 +90,7 @@ REVERSE_S = 30          # a user press this soon after a detector action reverse
 STRIKES = 1             # a marker is dropped as soon as it has been reversed more often than it stood
 EXACT_WINDOW_S = {"start": 40.0, "end": 20.0}
 EXCLUDE_S = (150, 30)   # history left out around the press (before, after): its own break
-HISTORY_DAYS = 14
+HISTORY_DAYS = 5
 PENDING_DAYS = 14
 MAX_TEMPLATE_S = 10.0
 TOUCH = 10              # grid frames (2 s): segments this close count as one stretch
@@ -179,6 +179,7 @@ class Learner:
         except (OSError, ValueError):
             self.state = {"labels_done": 0.0, "feedback_done": 0.0}
         self.timelines = {}
+        self.chan_spans, self.chan_masks = None, {}
         self.cache_dir = os.path.join(data, "cache")
         self.vcache_file = os.path.join(self.cache_dir, VALIDATE_CACHE)
 
@@ -286,7 +287,8 @@ class Learner:
                 ok = tl.valid[win] & (tl.weight[win] >= corr.USABLE_WEIGHT)
                 if ok.mean() < 0.5:
                     continue
-                found = corr.recurrences(tl.feat[win], ok, self.history(), (s0 - 10, s1 + 10))
+                found = corr.recurrences(tl.feat[win], ok, self.history(), (s0 - 10, s1 + 10),
+                                         self.channel_masks(channel))
                 for sa, sb, cnt in corr.segments(c1 - c0, found):
                     if corr.is_static(tl.feat[c0 + sa:c0 + sb + 1]):
                         continue
@@ -326,6 +328,41 @@ class Learner:
     def history(self):
         return [self.timeline(d) for d in self.history_days()]
 
+    def channel_name_at(self, t):
+        self.channel_masks(None)                       # builds chan_spans
+        starts, names = self.chan_spans
+        k = int(np.searchsorted(starts, t, side="right")) - 1
+        return names[k] if k >= 0 else None
+
+    def channel_masks(self, channel):
+        """Per history timeline, the grid frames recorded while `channel` was on. Templates are per
+        channel, so only its own airings matter, and skipping the rest makes correlation cheap."""
+        if self.chan_spans is None:
+            starts, names = [], []
+            for e in self.events():
+                name = e.get("name") if e["type"] == "channel" else \
+                    e.get("channel") if e["type"] in ("mute", "detector") else None
+                if name and (not names or names[-1] != name):
+                    starts.append(e["t"])
+                    names.append(name)
+            self.chan_spans = (np.array(starts, dtype=np.float64), np.array(names, dtype=object))
+        if not channel:
+            return None
+        starts, names = self.chan_spans
+        out = []
+        for day in self.history_days():
+            key = (day, channel)
+            if key not in self.chan_masks:
+                tl = self.timeline(day)
+                if not len(tl) or not len(starts):
+                    self.chan_masks[key] = np.zeros(len(tl), bool)
+                else:
+                    times = tl.t0 + np.arange(len(tl)) / fp.RATE
+                    k = np.searchsorted(starts, times, side="right") - 1
+                    self.chan_masks[key] = (k >= 0) & (names[np.maximum(k, 0)] == channel)
+            out.append(self.chan_masks[key])
+        return out
+
     def learn_from(self, lab, first):
         """Exact templates if the material recurs; else, on first sight, provisional pieces."""
         t, channel = lab["t"], lab["channel"]
@@ -362,7 +399,8 @@ class Learner:
         if ok.mean() < 0.5:
             result["skipped"].append("window not recorded")
             return False
-        found = corr.recurrences(tl.feat[win], ok, self.history(), (t - EXCLUDE_S[0], t + EXCLUDE_S[1]))
+        found = corr.recurrences(tl.feat[win], ok, self.history(), (t - EXCLUDE_S[0], t + EXCLUDE_S[1]),
+                                 self.channel_masks(lab["channel"]))
         segs = corr.segments(s1 - s0 + 1, found)
         if not segs:
             return False
@@ -474,8 +512,10 @@ class Learner:
         for e in todo:
             if not e.get("enabled", True):
                 continue
+            # Only airings on the template's own channel count: it never fires anywhere else, and
+            # ads and promos also run on channels where the viewer does not bother to mute.
             ts = [t for d in days for t in cache["airings"].get(e["name"], {}).get(d, [])
-                  if abs(t - e["source"]) > 5]
+                  if abs(t - e["source"]) > 5 and self.channel_name_at(t) == e["channel"]]
             why = self.contradiction(e["kind"], ts)
             if why:
                 out.append("%s disabled: %s" % (e["name"], why))

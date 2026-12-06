@@ -87,7 +87,7 @@ Runs on the template server every 10 minutes, once per TV, all TVs sharing one t
 library. The labels are the viewer's own mute and unmute presses.
 
 - **Exact templates** (`corr.py`): the 40 s before a mute (20 s before an unmute) are correlated
-  frame by frame with the last 14 days of that TV's fingerprints, leaving out the press's own
+  frame by frame with the last 5 days of that TV's fingerprints on the same channel, leaving out the press's own
   break. Material that aired before shows up as diagonal runs that end exactly where the
   airings stop agreeing, so idents and cards come out at their true length (capped at 10 s).
   For a mute, every recurring moving segment is a candidate. For an unmute, it is the last one
@@ -97,7 +97,7 @@ library. The labels are the viewer's own mute and unmute presses.
   before an unmute, or while the sound was on with no mute following (programme). An unmute
   candidate is dropped if it aired shortly before a mute or deep inside a muted break (an ad).
   Muted spans separated by under 60 s of sound count as one break.
-- **Validation**: every run re-checks all enabled templates against the whole recording with
+- **Validation**: every run re-checks all enabled templates against the recording (airings on their own channel only) with
   the same rules and disables those that aired where they should not. This matters because
   channels reuse the same animation at different places (a show's intro and outro, station
   cards that air both inside and at the end of a break).

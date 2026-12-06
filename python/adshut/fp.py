@@ -119,8 +119,10 @@ def day_files(day, sources):
 
 
 def day_stamp(day, sources):
-    """Changes whenever a recording of the day grows (fingerprint files are append-only)."""
-    return "+".join("%s:%d" % (p, os.path.getsize(p)) for p in day_files(day, sources))
+    """Changes whenever a recording of the day grows (fingerprint files are append-only).
+    Sizes per source in order, not paths, so a cache stays valid when the data is moved."""
+    return "+".join("%d" % (os.path.getsize(os.path.join(d, "fp", day + ".bin"))
+                            if os.path.exists(os.path.join(d, "fp", day + ".bin")) else -1) for d in sources)
 
 
 def day_timeline(day, sources, cache_dir=None):
