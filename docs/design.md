@@ -140,7 +140,11 @@ once into `DATA/tvs/<id>/cache/` and memory-mapped after that (rebuilt when its 
 so the pages are file cache the kernel can drop; features and history correlation are computed
 in blocks. Validation caches every template's airings per day (`cache/validate.json`) and only
 scans days whose recording changed and templates not yet checked against a day; a day that only
-grew (today) is scanned from where the last run stopped. The systemd
+grew (today) is scanned from where the last run stopped. The day cache stores features as
+float16 in raw arrays; a day that only grew is extended in place (features for the new frames
+only), so a run no longer rewrites today's timeline. A pending first sighting waits up to 5
+days and is only retried against footage recorded since its last check. The unit has
+`IOAccounting=yes`: `systemctl --user show adshut-learn -p IOReadBytes -p IOWriteBytes`. The systemd
 unit caps the learner at 1.5 GB without swap.
 
 A learner run publishes the library index once, at its end, so TVs never download templates

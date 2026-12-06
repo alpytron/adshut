@@ -12,3 +12,4 @@ Nice=10
 MemoryHigh=1200M
 MemoryMax=1500M
 MemorySwapMax=0
+IOAccounting=yes

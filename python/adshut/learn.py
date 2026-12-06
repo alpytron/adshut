@@ -67,7 +67,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -94,7 +94,7 @@ STRIKES = 1             # a marker is dropped as soon as it has been reversed mo
 EXACT_WINDOW_S = {"start": 100.0, "end": 100.0}   # presses lag the clip by up to 40-80 s
 EXCLUDE_S = (200, 30)   # history left out around the press (before, after): its own break
 HISTORY_DAYS = 5
-PENDING_DAYS = 14
+PENDING_DAYS = 5        # a first sighting waits this long for its material to air again
 MAX_TEMPLATE_S = 10.0
 TOUCH = 10              # grid frames (2 s): segments this close count as one stretch
 CONTRA_S = 90           # an airing followed this soon by the opposite press contradicts a candidate
@@ -205,6 +205,7 @@ class Learner:
         self.timelines = {}
         self.chan_spans, self.chan_masks = None, {}
         self.settles, self.learned_settles, self.events_list = {}, None, None
+        self.only_after = {}
         self.cache_dir = os.path.join(data, "cache")
         self.vcache_file = os.path.join(self.cache_dir, VALIDATE_CACHE)
 
@@ -262,12 +263,25 @@ class Learner:
         self.recorded_until = ready
         pending = [p for p in self.state.get("pending", []) if now - p["t"] < PENDING_DAYS * 86400]
         still = []
-        for p in pending:
-            r = self.learn_from(p, first=False)
+        # A pending press waits for its material to air again, which can only happen in footage
+        # recorded since it was last checked: retry against the days that changed since then.
+        sources = [self.data] + self.extra
+        seen = self.state.get("pending_seen", {})          # day -> [stamp, grid frames checked]
+        stamps = {d: fp.day_stamp(d, sources) for d in self.history_days()}
+        changed = [d for d, s in stamps.items() if (seen.get(d) or [None])[0] != s]
+        overlap = int((max(EXACT_WINDOW_S.values()) + 10) * fp.RATE)
+        self.only_after = {d: max(0, seen[d][1] - overlap) for d in changed
+                           if isinstance(seen.get(d), list) and len(seen[d]) == 2}
+        for p in (pending if changed else []):
+            r = self.learn_from(p, first=False, days=changed)
             if r and r["resolved"]:
                 out.append(r)
             elif not (r and "window not recorded" in r["skipped"]):   # nothing to learn from, ever
                 still.append(p)
+        if not changed:
+            still = pending
+        self.only_after = {}
+        self.state["pending_seen"] = {d: [s, len(self.timeline(d))] for d, s in stamps.items()}
         for lab in labels(events):
             if not self.state["labels_done"] < lab["t"] <= ready or not lab.get("channel"):
                 continue
@@ -435,7 +449,7 @@ class Learner:
         k = int(np.searchsorted(starts, t, side="right")) - 1
         return names[k] if k >= 0 else None
 
-    def channel_masks(self, channel):
+    def channel_masks(self, channel, days=None):
         """Per history timeline, the grid frames recorded while `channel` was on. Templates are per
         channel, so only its own airings matter, and skipping the rest makes correlation cheap."""
         if self.chan_spans is None:
@@ -451,7 +465,7 @@ class Learner:
             return None
         starts, names = self.chan_spans
         out = []
-        for day in self.history_days():
+        for day in (days or self.history_days()):
             key = (day, channel)
             if key not in self.chan_masks:
                 tl = self.timeline(day)
@@ -464,7 +478,7 @@ class Learner:
             out.append(self.chan_masks[key])
         return out
 
-    def learn_from(self, lab, first):
+    def learn_from(self, lab, first, days=None):
         """Exact templates if the material recurs; else, on first sight, provisional pieces."""
         t, channel = lab["t"], lab["channel"]
         kind = "start" if lab["muted"] else "end"
@@ -473,7 +487,7 @@ class Learner:
             return None
         result = {"label": "%s %s %s" % (hms(t), "mute" if lab["muted"] else "unmute", channel),
                   "kind": kind, "added": [], "skipped": [], "resolved": False}
-        found = self.exact(lab, tl, kind, result)
+        found = self.exact(lab, tl, kind, result, days)
         # Resolved once the material yielded a template (new or already known); a window whose
         # recurring parts were all rejected stays pending and keeps its provisional pieces.
         if found and (result["added"] or any(" already known " in x for x in result["skipped"])):
@@ -488,7 +502,7 @@ class Learner:
             self.pieces(lab, tl, kind, result)
         return result
 
-    def exact(self, lab, tl, kind, result):
+    def exact(self, lab, tl, kind, result, days=None):
         """Adds exact templates from recurring material; True if the window had any."""
         t = lab["t"]
         s0 = max(0, tl.index(t - EXACT_WINDOW_S[kind]))
@@ -500,8 +514,13 @@ class Learner:
         if ok.mean() < 0.5:
             result["skipped"].append("window not recorded")
             return False
-        found = corr.recurrences(tl.feat[win], ok, self.history(), (t - EXCLUDE_S[0], t + EXCLUDE_S[1]),
-                                 self.channel_masks(lab["channel"]))
+        days = days or self.history_days()
+        masks = self.channel_masks(lab["channel"], days)
+        if masks is not None and self.only_after:             # pending retries: new footage only
+            masks = [m if d not in self.only_after else m & (np.arange(len(m)) >= self.only_after[d])
+                     for d, m in zip(days, masks)]
+        found = corr.recurrences(tl.feat[win], ok, [self.timeline(d) for d in days],
+                                 (t - EXCLUDE_S[0], t + EXCLUDE_S[1]), masks)
         segs = corr.segments(s1 - s0 + 1, found)
         if not segs:
             return False
@@ -640,7 +659,10 @@ class Learner:
             with open(self.vcache_file + ".tmp", "w") as f:
                 json.dump(cache, f)
             os.replace(self.vcache_file + ".tmp", self.vcache_file)
-            self.prune_cache(set(days) | {datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")})
+            # Days of presses that may still be pending stay cached too (else they are rebuilt and
+            # deleted again every run).
+            keep = {(datetime.now() - timedelta(days=k)).strftime("%Y-%m-%d") for k in range(PENDING_DAYS + 1)}
+            self.prune_cache(set(days) | keep)
         # Settle periods from this run's airings (also of templates just enabled or rechecked), so the
         # unmute markers below are judged by where they could actually act.
         self.learned_settles = self.learn_settles(self.events_list, cache["airings"])
@@ -717,7 +739,7 @@ class Learner:
         if why:
             result["skipped"].append(label + " contradicted: " + why)
             return
-        f, w = tl.feat[piece], tl.weight[piece]
+        f, w = np.asarray(tl.feat[piece], np.float32), np.asarray(tl.weight[piece])
         if w.mean() < MIN_WEIGHT:
             result["skipped"].append(label + " featureless")
             return

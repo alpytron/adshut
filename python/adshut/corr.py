@@ -36,10 +36,11 @@ def runs(win_feat, win_ok, tl, hist_ok):
     if not len(cols) or not win_ok.any():
         return []
     r = match.SLACK
+    win_feat = np.asarray(win_feat, np.float32)
     ii, jj = [], []
     for c0 in range(0, len(cols), HIST_BLOCK):
         a, b = max(0, c0 - r), min(len(cols), c0 + HIST_BLOCK + r)   # +-r context for the filter
-        sim = match._max_filter(win_feat @ np.asarray(tl.feat[cols[a:b]]).T, r)
+        sim = match._max_filter(win_feat @ np.asarray(tl.feat[cols[a:b]], np.float32).T, r)
         sim[~win_ok] = 0
         lo, hi = c0 - a, c0 - a + min(HIST_BLOCK, len(cols) - c0)
         i, j = np.nonzero(sim[:, lo:hi] > FRAME_MATCH)
@@ -140,6 +141,7 @@ def is_static(feat):
     """True when consecutive frames are nearly identical throughout (a still card)."""
     if len(feat) < 2:
         return True
+    feat = np.asarray(feat, np.float32)
     return float(np.mean(np.sum(feat[1:] * feat[:-1], axis=1))) > STATIC_SIM
 
 

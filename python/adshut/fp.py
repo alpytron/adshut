@@ -72,37 +72,10 @@ class Timeline:
     def __init__(self, records, max_gap=0.6):
         t = records["t"]
         self.t0 = float(t[0]) if len(t) else 0.0
-        n = int(np.ceil((t[-1] - self.t0) * RATE)) + 1 if len(t) else 0
-        grid = self.t0 + np.arange(n) / RATE
-        idx = np.clip(np.searchsorted(t, grid), 1, max(len(t) - 1, 1))
-        left = idx - 1
-        nearest = np.where(np.abs(t[left] - grid) <= np.abs(t[idx] - grid), left, idx)
-        self.valid = np.abs(t[nearest] - grid) <= max_gap / 2 + 0.5 / RATE
-        self.zones = records["z"][nearest]
-        self.feat, self.weight = features(self.zones)
-        self.weight[~self.valid] = 0
-        self.feat[~self.valid] = 0
+        self.valid, self.zones, self.feat, self.weight = grid_arrays(t, records["z"], self.t0, 0, max_gap)
 
     def __len__(self):
         return len(self.valid)
-
-    # A day's timeline is a few hundred MB of features. Saved once, it is memory-mapped
-    # afterwards: the pages are file cache the kernel can drop, not memory the process holds.
-    PARTS = ("feat", "weight", "valid", "zones")
-
-    def save(self, prefix):
-        for name in self.PARTS:
-            np.save(prefix + "." + name + ".tmp.npy", getattr(self, name))
-        for name in self.PARTS:
-            os.replace(prefix + "." + name + ".tmp.npy", prefix + "." + name + ".npy")
-
-    @classmethod
-    def load(cls, prefix, t0):
-        tl = cls.__new__(cls)
-        tl.t0 = t0
-        for name in cls.PARTS:
-            setattr(tl, name, np.load(prefix + "." + name + ".npy", mmap_mode="r"))
-        return tl
 
     def index(self, epoch):
         return int(round((epoch - self.t0) * RATE))
@@ -112,6 +85,23 @@ class Timeline:
 
     def hms(self, i):
         return datetime.fromtimestamp(self.time(i)).strftime("%H:%M:%S.%f")[:10]
+
+
+
+def grid_arrays(t, z, t0, start, max_gap=0.6):
+    """valid, zones, feat, weight for grid indices start.. of records (t sorted, z zones) on the
+    RATE grid that begins at t0; grid points without a frame within max_gap/2 are invalid."""
+    n = int(np.ceil((t[-1] - t0) * RATE)) + 1 if len(t) else 0
+    grid = t0 + np.arange(start, n) / RATE
+    idx = np.clip(np.searchsorted(t, grid), 1, max(len(t) - 1, 1))
+    left = idx - 1
+    nearest = np.where(np.abs(t[left] - grid) <= np.abs(t[idx] - grid), left, idx) if len(t) else idx
+    valid = np.abs(t[nearest] - grid) <= max_gap / 2 + 0.5 / RATE if len(t) else np.zeros(0, bool)
+    zones = z[nearest] if len(t) else np.zeros((0, 9, 16, 3), np.uint8)
+    feat, weight = features(zones)
+    weight[~valid] = 0
+    feat[~valid] = 0
+    return valid, zones, feat, weight
 
 
 def day_files(day, sources):
@@ -125,27 +115,76 @@ def day_stamp(day, sources):
                             if os.path.exists(os.path.join(d, "fp", day + ".bin")) else -1) for d in sources)
 
 
+# Day cache (format 2): raw arrays, memory-mapped when read. Features are stored as float16
+# (half the disk and page cache; correlations of unit vectors lose ~1e-3) and converted to
+# float32 block by block where they are multiplied. A day that only grew is extended in place:
+# features are computed for the new grid points only (plus a small overlap) and appended.
+CACHE_FORMAT = 2
+CACHE_PARTS = (("feat", np.float16, (432,)), ("weight", np.float32, ()), ("valid", np.bool_, ()),
+               ("zones", np.uint8, (9, 16, 3)))
+APPEND_OVERLAP = 5      # grid points recomputed at the old end (nearest-frame choice may change)
+
+
+def _cache_load(prefix, meta):
+    tl = Timeline.__new__(Timeline)
+    tl.t0 = meta["t0"]
+    for name, dtype, shape in CACHE_PARTS:
+        setattr(tl, name, np.memmap(prefix + "." + name, dtype=dtype, mode="r", shape=(meta["n"],) + shape))
+    return tl
+
+
+def _cache_write(prefix, arrays, start, n, meta):
+    """Writes grid points start..n-1 (truncating whatever follows start), then the metadata."""
+    for (name, dtype, shape), arr in zip(CACHE_PARTS, arrays):
+        path = prefix + "." + name
+        row = int(np.dtype(dtype).itemsize * int(np.prod(shape or (1,))))
+        mode = "r+b" if start and os.path.exists(path) else "wb"
+        with open(path, mode) as f:
+            f.truncate(start * row)
+            f.seek(start * row)
+            f.write(np.ascontiguousarray(arr, dtype=dtype).tobytes())
+    meta = dict(meta, n=n, format=CACHE_FORMAT)
+    with open(prefix + ".json.tmp", "w") as f:
+        json.dump(meta, f)
+    os.replace(prefix + ".json.tmp", prefix + ".json")
+    return meta
+
+
 def day_timeline(day, sources, cache_dir=None):
     """The day's recordings from all sources on one timeline; cached in cache_dir if given."""
     stamp = day_stamp(day, sources)
+    parts = None
+    meta = None
     if cache_dir:
         prefix = os.path.join(cache_dir, day)
         try:
             with open(prefix + ".json") as f:
                 meta = json.load(f)
-            if meta["stamp"] == stamp:
-                return Timeline.load(prefix, meta["t0"])
+            if meta.get("format") != CACHE_FORMAT:
+                meta = None
+            elif meta["stamp"] == stamp:
+                return _cache_load(prefix, meta)
         except (OSError, ValueError, KeyError):
-            pass
+            meta = None
     parts = [np.fromfile(p, dtype=REC) for p in day_files(day, sources)]
     recs = np.concatenate(parts) if parts else np.zeros(0, REC)
-    tl = Timeline(recs[np.argsort(recs["t"], kind="stable")])
-    del parts, recs
-    if not cache_dir or not len(tl):
-        return tl
+    del parts
+    recs = recs[np.argsort(recs["t"], kind="stable")]
+    if not cache_dir or not len(recs):
+        return Timeline(recs)
     os.makedirs(cache_dir, exist_ok=True)
-    tl.save(prefix)
-    with open(prefix + ".json.tmp", "w") as f:
-        json.dump({"stamp": stamp, "t0": tl.t0}, f)
-    os.replace(prefix + ".json.tmp", prefix + ".json")
-    return Timeline.load(prefix, tl.t0)
+    t = recs["t"]
+    k = meta.get("records", 0) if meta else 0
+    grown = (meta and 0 < k <= len(t) and abs(float(t[0]) - meta["t0"]) < 1e-6
+             and abs(float(t[k - 1]) - meta["last_t"]) < 1e-6)
+    t0 = meta["t0"] if grown else float(t[0])
+    start = max(0, meta["n"] - APPEND_OVERLAP) if grown else 0
+    if not grown:                                   # full build: drop any older-format files
+        for f in os.listdir(cache_dir):
+            if f.startswith(day + ".") and f != day + ".json":
+                os.remove(os.path.join(cache_dir, f))
+    valid, zones, feat, weight = grid_arrays(t, recs["z"], t0, start)
+    n = start + len(valid)
+    meta = _cache_write(prefix, (feat, weight, valid, zones), start, n,
+                       {"stamp": stamp, "t0": t0, "records": len(t), "last_t": float(t[-1])})
+    return _cache_load(prefix, meta)

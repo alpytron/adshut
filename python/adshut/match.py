@@ -12,7 +12,8 @@ import numpy as np
 SLACK = 1
 KEEP = 0.6        # robust score: mean of the best 60% of frames (simulated 2026-11-22: catches idents
                   # whose first second is a wipe over different material, no new false matches)
-WEIGHT_MIN = 0.3  # featureless template frames never count as good ones
+WEIGHT_MIN = 0.3
+BLOCK = 20000     # timeline frames converted to float32 and multiplied at once  # featureless template frames never count as good ones
 
 
 def _max_filter(a, r):
@@ -36,7 +37,7 @@ def scores(ref_feat, ref_weight, tl_feat, tl_valid, slack=SLACK):
     out = np.full(n, -1.0, dtype=np.float32)
     if n < m:
         return out
-    corr = _max_filter(ref_feat @ tl_feat.T, slack)          # (m, n)
+    corr = _max_filter(np.asarray(ref_feat, np.float32) @ np.asarray(tl_feat, np.float32).T, slack)          # (m, n)
     corr[:, ~tl_valid] = 0
     w = ref_weight / max(ref_weight.sum(), 1e-6)
     acc = np.zeros(n - m + 1, dtype=np.float32)
@@ -72,7 +73,11 @@ def robust_scores(tf, tw, feat, valid, keep=KEEP):
     out = np.full(n, -1.0, dtype=np.float32)
     if n < m:
         return out
-    corr = _max_filter(tf @ feat.T, SLACK)
+    tf = np.asarray(tf, np.float32)
+    corr = np.empty((m, n), np.float32)
+    for a in range(0, n, BLOCK):                    # feat may be a float16 memory map of a whole day
+        corr[:, a:a + BLOCK] = tf @ np.asarray(feat[a:a + BLOCK], np.float32).T
+    corr = _max_filter(corr, SLACK)
     corr[:, ~valid] = 0
     corr[tw <= WEIGHT_MIN] = -1.0
     k = max(1, int(round(keep * m)))
