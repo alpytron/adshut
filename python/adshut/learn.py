@@ -102,6 +102,8 @@ MINE_CHUNK_S = 60.0     # the interior is correlated in chunks of this length (m
 MINE_STEP_S = 50.0
 MINE_PIECE_S = 5.0      # mined templates: the first seconds of a recurring segment
 MINE_THRESHOLD = 0.9
+CO_AIRING = 0.7         # templates airing together this often (within CO_AIRING_S) are one clip
+CO_AIRING_S = 15
 MAX_MINED = 25          # enabled mined templates per channel
 
 STATE = "learn_state.json"
@@ -155,6 +157,19 @@ def channel_at(events, t):
         elif e["type"] == "mute" and e.get("channel"):
             name = e["channel"]
     return name
+
+
+def co_airing(a, b, window=CO_AIRING_S):
+    """Share of the shorter list of airings (sorted epochs) with one of the other within window s."""
+    small, big = (a, b) if len(a) <= len(b) else (b, a)
+    if not small:
+        return 0.0
+    hit = 0
+    for t in small:
+        k = int(np.searchsorted(big, t - window))
+        if k < len(big) and big[k] <= t + window:
+            hit += 1
+    return hit / len(small)
 
 
 def detector_actions(events):
@@ -509,6 +524,7 @@ class Learner:
                 json.dump(cache, f)
             os.replace(self.vcache_file + ".tmp", self.vcache_file)
             self.prune_cache(set(days) | {datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")})
+        own = {}
         for e in todo:
             if not e.get("enabled", True):
                 continue
@@ -516,11 +532,57 @@ class Learner:
             # ads and promos also run on channels where the viewer does not bother to mute.
             ts = [t for d in days for t in cache["airings"].get(e["name"], {}).get(d, [])
                   if abs(t - e["source"]) > 5 and self.channel_name_at(t) == e["channel"]]
+            own[e["name"]] = sorted(ts)
             why = self.contradiction(e["kind"], ts)
             if why:
                 out.append("%s disabled: %s" % (e["name"], why))
                 if not self.dry:
                     self.disable(e["name"], why)
+        out += self.prune([e for e in todo if e.get("enabled", True)], own)
+        return out
+
+    def prune(self, entries, own):
+        """Keeps the library lean (every enabled template costs the TV time on every frame):
+        - templates older than the history that never aired again on their channel and never
+          caused a mute or unmute the user let stand (mostly first-sighting pieces);
+        - templates that always air together with another of the same channel and kind (pieces of
+          one clip): the one with the most airings stays."""
+        out = []
+        old = time.time() - HISTORY_DAYS * 86400
+        stale = [e for e in entries if e.get("origin") != "manual" and e["source"] < old
+                 and not own.get(e["name"]) and not e.get("successes")]
+        for e in stale:
+            why = "no airing on its channel in %d days" % HISTORY_DAYS
+            out.append("%s disabled: %s" % (e["name"], why))
+            if not self.dry:
+                self.disable(e["name"], why)
+        gone = {e["name"] for e in stale}
+        groups = {}
+        for e in entries:
+            if e["name"] not in gone and own.get(e["name"]):
+                groups.setdefault((e["channel"], e["kind"]), []).append(e)
+        for members in groups.values():
+            parent = {e["name"]: e["name"] for e in members}
+
+            def find(x):
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    if co_airing(own[a["name"]], own[b["name"]]) >= CO_AIRING:
+                        parent[find(a["name"])] = find(b["name"])
+            clusters = {}
+            for e in members:
+                clusters.setdefault(find(e["name"]), []).append(e)
+            for cl in clusters.values():
+                cl.sort(key=lambda e: (-len(own[e["name"]]), -e.get("successes", 0), -e["frames"]))
+                for e in cl[1:]:
+                    why = "airs together with %s (same clip)" % cl[0]["name"]
+                    out.append("%s disabled: %s" % (e["name"], why))
+                    if not self.dry:
+                        self.disable(e["name"], why)
         return out
 
     def consider(self, lab, tl, kind, s, e, result, exact, recurrences=0, airings=()):

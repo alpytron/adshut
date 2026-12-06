@@ -75,7 +75,9 @@ not in break --mute marker ("start")--> in break --unmute marker ("end")--> not 
 - **Settling**: an unmute marker is ignored in the first 10 s of a break.
 - **Safety**: a break the detector muted is unmuted after 15 minutes, on a channel change, when
   Live TV is left, or when the picture is lost for 10 s. If the viewer presses mute or unmute,
-  the detector follows; the safety rules never undo the viewer's own mute.
+  the detector follows; the safety rules never undo the viewer's own mute unless the settings
+  checkbox "Also give the sound back after breaks I muted myself" (`unmute_user`) is ticked.
+  Unmute markers end a break whoever muted it.
 - **Back-off**: the TV app stops processing while Live TV is not in front or a menu or the
   programme guide is shown, so the TV stays responsive.
 - Mutes the detector caused are logged with `by_detector: true`, every match and decision as a
@@ -112,6 +114,12 @@ library. The labels are the viewer's own mute and unmute presses.
   unnoticed or sound that came back too early. It never becomes an unmute marker, which
   mid-break material would make dangerous. At most 25 per channel stay enabled (most airings in
   breaks first), because every template costs the TV time on every frame.
+- **Pruning** (every run, after validation): a template older than the 5-day history that never
+  aired again on its channel and never caused a mute or unmute the viewer let stand is disabled
+  (mostly first-sighting pieces). Templates of one channel and kind that air within 15 s of each
+  other for at least 70 % of their airings are pieces of one clip: the one with the most airings
+  stays, the others are disabled ("airs together with …"). Disabled templates never block
+  relearning, so a clip that comes back is learned again.
 - **Feedback**: a detector action reversed within 30 s is a strike for the template that caused
   it; one that stands is a success. A template with more strikes than successes is disabled.
 
@@ -196,7 +204,7 @@ more than the server already holds.
 | `/events?since=N&wait=S` | state changes after event N; waits up to S s (max 55) for one |
 | `/mute?on=1` / `on=0` | mutes / unmutes; optional `&note=` is shown as a toast |
 | `/toast?text=` | shows a toast |
-| `/config[?key=value…]` | shows or changes settings (server, tv, token, mode, paused, toasts, corners) |
+| `/config[?key=value…]` | shows or changes settings (server, tv, token, mode, paused, unmute_user, toasts, corners) |
 | `/live`, `/status` | live loop and camera status (JSON) |
 | `/shot.jpg`, `/stream.mjpg` | camera pictures, **only** if "share the camera picture" is ticked on the TV's settings screen; otherwise 403 |
 
