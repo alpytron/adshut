@@ -186,6 +186,7 @@ final class Live implements TvWatch.Listener, Sync.Listener {
         String name = watch.channelName();
         if (name == null ? det.channel() != null : !name.equals(det.channel())) {
             handle(det.setChannel(name, sync.templates(name), t));
+            det.settleS = sync.settle(name);
             sync.poke();
         }
     }
@@ -275,6 +276,7 @@ final class Live implements TvWatch.Listener, Sync.Listener {
             @Override
             public void run() {
                 det.setTemplates(sync.templates(det.channel()));
+                det.settleS = sync.settle(det.channel());
             }
         });
     }

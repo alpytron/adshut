@@ -93,6 +93,10 @@ class Sync:
         with open(index_file + ".tmp", "w") as f:
             json.dump(keep, f, ensure_ascii=False, indent=1)
         os.replace(index_file + ".tmp", index_file)
+        chans = os.path.join(self.tpl, "channels.json")
+        with open(chans + ".tmp", "w") as f:
+            json.dump(idx.get("channels") or {}, f, ensure_ascii=False, indent=1)
+        os.replace(chans + ".tmp", chans)
         self.version = idx["version"]
         return True
 

@@ -76,7 +76,12 @@ def robust_scores(tf, tw, feat, valid, keep=KEEP):
     corr[:, ~valid] = 0
     corr[tw <= WEIGHT_MIN] = -1.0
     k = max(1, int(round(keep * m)))
-    idx = np.arange(m)[:, None] + np.arange(n - m + 1)[None, :]
-    diag = corr[np.arange(m)[:, None], idx]                       # (m, positions)
-    out[:n - m + 1] = (-np.partition(-diag, k - 1, axis=0)[:k]).mean(axis=0)
+    corr = np.ascontiguousarray(corr)
+    # diag[i, p] = corr[i, i + p] as a strided view (no index arrays, no gather copy)
+    rs, cs = corr.strides
+    diag = np.lib.stride_tricks.as_strided(corr, shape=(m, n - m + 1), strides=(rs + cs, cs), writeable=False)
+    if k == m:
+        out[:n - m + 1] = diag.mean(axis=0)
+    else:                                                         # mean of the k best per position
+        out[:n - m + 1] = np.partition(diag, m - k, axis=0)[m - k:].mean(axis=0)
     return out

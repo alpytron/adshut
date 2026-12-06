@@ -50,6 +50,7 @@ final class Sync {
     private final Object wake = new Object();
     private Map<String, List<Template>> byChannel = new HashMap<String, List<Template>>();
     private String version = "";
+    private Map<String, Double> settleByChannel = new HashMap<String, Double>();
     volatile String lastResult = "not run yet";
     volatile long lastOk;
 
@@ -89,6 +90,12 @@ final class Sync {
     synchronized List<Template> templates(String channel) {
         List<Template> l = channel == null ? null : byChannel.get(channel);
         return l == null ? new ArrayList<Template>() : l;
+    }
+
+    /** The channel's learned settle period (s) from the library, or the detector's default. */
+    synchronized double settle(String channel) {
+        Double v = channel == null ? null : settleByChannel.get(channel);
+        return v == null ? adshut.core.Detector.DEFAULT_SETTLE_S : v;
     }
 
     synchronized String version() {
@@ -201,8 +208,21 @@ final class Sync {
                 }
                 map.get(ch).add(t);
             }
+            Map<String, Double> settles = new HashMap<String, Double>();
+            JSONObject chans = idx.optJSONObject("channels");
+            if (chans != null) {
+                java.util.Iterator<String> it = chans.keys();
+                while (it.hasNext()) {
+                    String ch = it.next();
+                    JSONObject c = chans.optJSONObject(ch);
+                    if (c != null && c.has("settle_s")) {
+                        settles.put(ch, c.optDouble("settle_s"));
+                    }
+                }
+            }
             synchronized (this) {
                 byChannel = map;
+                settleByChannel = settles;
                 version = idx.optString("version", "");
             }
             return true;

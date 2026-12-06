@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 
 from adshut import fp
+from adshut import detect
 from adshut.detect import Detector
 from adshut.library import Library
 
@@ -65,6 +66,7 @@ def main():
             name = chan[ci - 1][1]
         if name != current:
             out += det.set_channel(name, lib.for_channel(name) if name else [], t)
+            det.settle_s = lib.settle(name, detect.SETTLE_S)
             current = name
         out += det.push(t, z)
     took = time.time() - t0

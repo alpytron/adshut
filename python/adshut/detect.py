@@ -31,7 +31,8 @@ from adshut import match
 THRESHOLD = 0.8            # genuine repeats score 0.9-1.0 through the camera, non-matches < 0.65
 COOLDOWN_S = 15            # one occurrence of a template fires once
 MAX_BREAK_S = 15 * 60      # longest break we believe in (Hungarian commercial TV runs 10+ min breaks)
-SETTLE_S = 10              # unmute markers are ignored this soon after a break started
+SETTLE_S = 10              # default: unmute markers are ignored this soon after a break started
+                           # (the learner publishes a per-channel value, set as Detector.settle_s)
 GAP_S = 10                 # picture missing this long ends a break (fail open)
 BUFFER_S = 12
 
@@ -45,6 +46,7 @@ class Detector:
         self.in_break = False
         self.break_since = None
         self.started_by = None     # "detector" or "user"
+        self.settle_s = SETTLE_S       # per channel, from the library (Java: settleS)
         self.end_user_breaks = False   # safety rules also end the user's own mutes (Java: endUserBreaks)
         self.last_fired = {}
         self.slots = deque(maxlen=int(BUFFER_S * fp.RATE))   # (feat, weight, valid)
@@ -141,7 +143,7 @@ class Detector:
         if kind == "start" and not self.in_break:
             self.in_break, self.break_since, self.started_by = True, t, "detector"
             return [{"action": "mute", "t": t, "reason": "mute marker", "template": name}]
-        if kind == "end" and self.in_break and t - self.break_since > SETTLE_S:
+        if kind == "end" and self.in_break and t - self.break_since > self.settle_s:
             self._reset()
             return [{"action": "unmute", "t": t, "reason": "unmute marker", "template": name}]
         return []

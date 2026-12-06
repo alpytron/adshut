@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 
+from adshut import detect
 from adshut.detect import Detector
 from adshut.fingerprint import Fingerprinter, decode
 from adshut.library import Library
@@ -40,12 +41,14 @@ class Breaks:
             acts = []
             if name != self.channel:
                 acts += self.det.set_channel(name, self.lib.for_channel(name) if name else [], t)
+                self.det.settle_s = self.lib.settle(name, detect.SETTLE_S)
                 self.channel = name
             if t - self.lib_checked > 30:
                 self.lib_checked = t
                 if self.lib.changed_on_disk():
                     self.lib.reload()
                     self.det.set_templates(self.lib.for_channel(self.channel) if self.channel else [])
+                    self.det.settle_s = self.lib.settle(self.channel, detect.SETTLE_S)
                     log("detector: template library reloaded")
             acts += self.det.push(t, zones)
         self.handle(acts)

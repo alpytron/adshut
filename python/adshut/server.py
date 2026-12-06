@@ -10,7 +10,8 @@ this home) can join without sharing a secret.
 
 API (all requests need "Authorization: Bearer <token>"):
   GET /v1/templates[?channel=NAME]        {"version": V, "templates": [{name, kind, threshold,
-                                          frames, channel}]}; ETag V, If-None-Match -> 304
+                                          frames, channel}], "channels": {NAME: {"settle_s": S}}};
+                                          ETag V, If-None-Match -> 304
   GET /v1/templates/NAME.zones            raw fingerprints: frames x 432 bytes (9x16 zones x Y,Cb,Cr)
   GET /v1/sync/TV                         {"fp": {"YYYY-MM-DD": bytes}, "events": bytes}: resume points
   PUT /v1/sync/TV/fp/YYYY-MM-DD?offset=N  append fingerprint records (440 bytes each) at offset N
@@ -116,8 +117,10 @@ class Store:
                 "frames": e["frames"], "channel": e["channel"]}
                for e in entries if e.get("enabled", True) and e["kind"] in ("start", "end")
                and (channel is None or e["channel"] == channel)]
-        version = hashlib.sha1(json.dumps(out, sort_keys=True).encode()).hexdigest()[:16]
-        return version, out
+        chans = {k: {"settle_s": v["settle_s"]} for k, v in library.Library(templates_dir=self.tpl).channels().items()
+                 if isinstance(v, dict) and "settle_s" in v and (channel is None or k == channel)}
+        version = hashlib.sha1(json.dumps([out, chans], sort_keys=True).encode()).hexdigest()[:16]
+        return version, out, chans
 
     def zones(self, name):
         import numpy as np                                     # only needed here
@@ -198,10 +201,11 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(p) for p in u.path.strip("/").split("/")]
         q = parse_qs(u.query)
         if parts == ["v1", "templates"]:
-            version, idx = self.store.index(q.get("channel", [None])[0])
+            version, idx, chans = self.store.index(q.get("channel", [None])[0])
             if self.headers.get("If-None-Match") == version:
                 return self.reply(304, headers={"ETag": version})
-            return self.reply(200, {"version": version, "templates": idx}, headers={"ETag": version})
+            return self.reply(200, {"version": version, "templates": idx, "channels": chans},
+                              headers={"ETag": version})
         if len(parts) == 3 and parts[:2] == ["v1", "templates"] and parts[2].endswith(".zones"):
             name = parts[2][:-6]
             if not NAME_RE.match(name):

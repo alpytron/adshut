@@ -72,7 +72,10 @@ not in break --mute marker ("start")--> in break --unmute marker ("end")--> not 
   Genuine repeats score 0.9–1.0 through a camera, unrelated pictures below about 0.65. One
   occurrence of a template fires once (15 s cooldown). The Java core caches dot products, so a
   new frame costs one correlation per template frame.
-- **Settling**: an unmute marker is ignored in the first 10 s of a break.
+- **Settling**: an unmute marker only counts once the break has run the channel's settle period,
+  which the learner publishes per channel (`templates/channels.json`, served with the library as
+  `channels: {NAME: {settle_s}}`; 10 s when a channel has none). Channels reuse their closing
+  bumper at the start of breaks; the settle period keeps that airing from unmuting.
 - **Safety**: a break the detector muted is unmuted after 15 minutes, on a channel change, when
   Live TV is left, or when the picture is lost for 10 s. If the viewer presses mute or unmute,
   the detector follows; the safety rules never undo the viewer's own mute unless the settings
@@ -88,7 +91,9 @@ not in break --mute marker ("start")--> in break --unmute marker ("end")--> not 
 Runs on the template server every 10 minutes, once per TV, all TVs sharing one template
 library. The labels are the viewer's own mute and unmute presses.
 
-- **Exact templates** (`corr.py`): the 40 s before a mute (20 s before an unmute) are correlated
+- **Press lag**: the viewer's presses come 40–80 s after the clip that triggered them, so the
+  search windows, contradiction rules and mining edges all allow for up to 90–100 s.
+- **Exact templates** (`corr.py`): the 100 s before a mute or an unmute are correlated
   frame by frame with the last 5 days of that TV's fingerprints on the same channel, leaving out the press's own
   break. Material that aired before shows up as diagonal runs that end exactly where the
   airings stop agreeing, so idents and cards come out at their true length (capped at 10 s).
@@ -99,6 +104,13 @@ library. The labels are the viewer's own mute and unmute presses.
   before an unmute, or while the sound was on with no mute following (programme). An unmute
   candidate is dropped if it aired shortly before a mute or deep inside a muted break (an ad).
   Muted spans separated by under 60 s of sound count as one break.
+- **Settle periods** (per channel): at least as long as the channel's closing clips are seen
+  airing in the first half of a break, plus 20 s (minimum 30 s); at most half the channel's short
+  breaks (10th percentile), so a marker can still end those; 90 s with fewer than 3 breaks.
+- **Unmute markers** are judged only by airings that could act (late in a break, after the
+  settle period): rejected if more of them are mid-break than within 90 s of the break's end.
+- **Short clips**: recurring material down to 1 s (5 frames) is learned; templates under 2 s
+  need a closer match (0.92).
 - **Validation**: every run re-checks all enabled templates against the recording (airings on their own channel only) with
   the same rules and disables those that aired where they should not. This matters because
   channels reuse the same animation at different places (a show's intro and outro, station
@@ -127,7 +139,8 @@ library. The labels are the viewer's own mute and unmute presses.
 once into `DATA/tvs/<id>/cache/` and memory-mapped after that (rebuilt when its recording grows),
 so the pages are file cache the kernel can drop; features and history correlation are computed
 in blocks. Validation caches every template's airings per day (`cache/validate.json`) and only
-scans days whose recording changed and templates not yet checked against a day. The systemd
+scans days whose recording changed and templates not yet checked against a day; a day that only
+grew (today) is scanned from where the last run stopped. The systemd
 unit caps the learner at 1.5 GB without swap.
 
 A learner run publishes the library index once, at its end, so TVs never download templates

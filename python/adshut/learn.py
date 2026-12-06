@@ -82,26 +82,35 @@ SKIP_S = 0.4            # the last moment before the press (the press itself may
 PIECE_S = 4.0           # template length
 STRIDE_S = 2.0          # step between overlapping templates
 THRESHOLD = 0.85        # learned templates fire only on close matches
+SHORT_S = 2.0           # templates shorter than this (a 1 s sting) match by chance more easily ...
+SHORT_THRESHOLD = 0.92  # ... so they need a closer match
 DUPLICATE = 0.85        # a window piece that an existing template already matches is not added
-PROGRAMME_S = (30, 600)  # look this far back (after, before) for programme the piece must not match
+PROGRAMME_S = (110, 600)  # look this far back (after, before) for programme the piece must not match
+                          # (beyond the search window, or a piece would meet itself there)
 MIN_WEIGHT = 0.4        # mostly featureless pieces (black, one colour) are useless
 REDUNDANT_S = 60        # a label the detector already acted on this recently teaches nothing
 REVERSE_S = 30          # a user press this soon after a detector action reverses it
 STRIKES = 1             # a marker is dropped as soon as it has been reversed more often than it stood
-EXACT_WINDOW_S = {"start": 40.0, "end": 20.0}
-EXCLUDE_S = (150, 30)   # history left out around the press (before, after): its own break
+EXACT_WINDOW_S = {"start": 100.0, "end": 100.0}   # presses lag the clip by up to 40-80 s
+EXCLUDE_S = (200, 30)   # history left out around the press (before, after): its own break
 HISTORY_DAYS = 5
 PENDING_DAYS = 14
 MAX_TEMPLATE_S = 10.0
 TOUCH = 10              # grid frames (2 s): segments this close count as one stretch
-CONTRA_S = 60           # an airing followed this soon by the opposite press contradicts a candidate
+CONTRA_S = 90           # an airing followed this soon by the opposite press contradicts a candidate
+                        # (presses lag the clip by up to 40-80 s)
 
 MINE_MIN_SPAN_S = 90    # muted spans shorter than this are not mined (a doubtful or very short break)
-MINE_EDGE_S = (10, 60)  # interior of a span: skip its start and its end (presses lag the picture)
+MINE_EDGE_S = (10, 90)  # interior of a span: skip its start and its end (presses lag the picture)
 MINE_CHUNK_S = 60.0     # the interior is correlated in chunks of this length (memory)
 MINE_STEP_S = 50.0
 MINE_PIECE_S = 5.0      # mined templates: the first seconds of a recurring segment
 MINE_THRESHOLD = 0.9
+SETTLE_DEFAULT_S = 90   # settle period (see learn_settles) of a channel with too few breaks
+SETTLE_MIN_S = 30
+SETTLE_MARGIN_S = 20
+SETTLE_MIN_BREAKS = 3
+BREAK_MIN_S = 60        # muted spans shorter than this are not breaks (toggles, a quick mute)
 CO_AIRING = 0.7         # templates airing together this often (within CO_AIRING_S) are one clip
 CO_AIRING_S = 15
 MAX_MINED = 25          # enabled mined templates per channel
@@ -195,6 +204,7 @@ class Learner:
             self.state = {"labels_done": 0.0, "feedback_done": 0.0}
         self.timelines = {}
         self.chan_spans, self.chan_masks = None, {}
+        self.settles, self.learned_settles, self.events_list = {}, None, None
         self.cache_dir = os.path.join(data, "cache")
         self.vcache_file = os.path.join(self.cache_dir, VALIDATE_CACHE)
 
@@ -235,6 +245,8 @@ class Learner:
             self.lib.deferred = False
             if not self.dry:
                 self.lib.save(force=True)
+                if self.learned_settles:
+                    self.publish_settles(self.learned_settles)
 
     def _run(self):
         events = self.events()
@@ -245,6 +257,8 @@ class Learner:
         dets = detector_actions(events)
         self.user = labels(events)
         self.spans = muted_spans(events)
+        self.events_list = events
+        self.learned_settles = self.learn_settles(events)       # for new labels; validation refines it
         self.recorded_until = ready
         pending = [p for p in self.state.get("pending", []) if now - p["t"] < PENDING_DAYS * 86400]
         still = []
@@ -342,6 +356,78 @@ class Learner:
 
     def history(self):
         return [self.timeline(d) for d in self.history_days()]
+
+    def recheck_ends(self):
+        """Re-enables unmute markers whose last disable reason came from the old end rules."""
+        out = []
+        for e in self.lib.entries:
+            note = e.get("note", "")
+            last = note.rsplit("| disabled:", 1)
+            if e["kind"] != "end" or e.get("enabled", True) or len(last) < 2 or e.get("review"):
+                continue
+            if "inside a muted break" in last[1] or "before a user mute" in last[1]:
+                e["enabled"] = True
+                e["note"] = last[0].rstrip(" |") + " | rechecked"
+                out.append(e["name"])
+        return out
+
+    def settle_for(self, channel):
+        s = self.settles.get(channel)
+        if s is None:
+            s = self.lib.settle(channel, SETTLE_DEFAULT_S)
+        return s
+
+    def learn_settles(self, events, airings=None):
+        """Per channel: how long a break must run before unmute markers count (Detector.settle_s).
+
+        At least as long as the channel's closing clips are seen airing in the first half of a
+        break (plus a margin), since there they would unmute far too early; at most half the
+        channel's short breaks (10th percentile), so a marker can still end those. A channel with
+        fewer than SETTLE_MIN_BREAKS breaks gets SETTLE_DEFAULT_S.
+        """
+        if airings is None:
+            try:
+                with open(self.vcache_file) as f:
+                    airings = json.load(f).get("airings", {})
+            except (OSError, ValueError):
+                airings = {}
+        breaks = {}
+        for s0, s1 in self.spans:
+            if s1 != float("inf") and s1 - s0 >= BREAK_MIN_S:
+                ch = channel_at(events, s0 + 1)
+                if ch:
+                    breaks.setdefault(ch, []).append((s0, s1))
+        channels = {e["channel"] for e in self.lib.entries} | set(breaks)
+        out = {}
+        for ch in channels:
+            bs = breaks.get(ch, [])
+            if len(bs) < SETTLE_MIN_BREAKS:
+                out[ch] = {"settle_s": SETTLE_DEFAULT_S, "breaks": len(bs)}
+                continue
+            cap = 0.5 * float(np.percentile([s1 - s0 for s0, s1 in bs], 10))
+            early = []
+            for e in self.lib.entries:
+                if e["channel"] != ch or e["kind"] != "end" or not e.get("enabled", True):
+                    continue
+                for ts in airings.get(e["name"], {}).values():
+                    for a in ts:
+                        for s0, s1 in bs:
+                            if s0 <= a < s1 and a - s0 < 0.5 * (s1 - s0):
+                                early.append(a - s0)
+            settle = max([SETTLE_MIN_S] + [x + SETTLE_MARGIN_S for x in early])
+            out[ch] = {"settle_s": round(min(settle, max(cap, SETTLE_MIN_S)), 1), "breaks": len(bs)}
+        self.settles = {ch: v["settle_s"] for ch, v in out.items()}
+        return out
+
+    def publish_settles(self, learned):
+        """Merges this TV's values into the library's channels.json (shared by all TVs): a
+        channel's value comes from the TV that has seen the most breaks on it."""
+        chans = self.lib.channels()
+        for ch, v in learned.items():
+            old = chans.get(ch, {})
+            if old.get("client") in (None, self.lib.client) or v["breaks"] >= old.get("breaks", 0):
+                chans[ch] = dict(v, client=self.lib.client)
+        self.lib.save_channels(chans)
 
     def channel_name_at(self, t):
         self.channel_masks(None)                       # builds chan_spans
@@ -442,7 +528,8 @@ class Learner:
                 k -= 1                               # then the segments before it
                 a = segs[k][0]
                 options.append((a, b))
-            a, b = next((o for o in options if not self.contradiction(kind, corr.airing_times(found, *o))),
+            a, b = next((o for o in options
+                         if not self.contradiction(kind, corr.airing_times(found, *o), lab["channel"])),
                         options[-1])
             picks = [(a, b, c)]
         if not picks:
@@ -467,16 +554,36 @@ class Learner:
                 break
             self.consider(lab, tl, kind, s, s + m, result, exact=False)
 
-    def contradiction(self, kind, airings):
-        """Why the candidate's other airings speak against it, or None."""
+    def contradiction(self, kind, airings, channel=None):
+        """Why the candidate's other airings speak against it, or None.
+
+        An unmute marker only acts inside a break that has run the channel's settle period, so
+        its airings with the sound on or early in a break do nothing; the ones that count are
+        late in a break. It is rejected when more of those are mid-break than near the end
+        (within CONTRA_S of the break's end): channels reuse their closing bumper at the start
+        of breaks and air late-break trailers, and the viewer's own unmute often lags a little.
+        """
+        if kind == "end":
+            settle = self.settle_for(channel)
+            near, deep = 0, []
+            for a in airings:
+                for s0, s1 in self.spans:
+                    if s0 + settle <= a < s1:
+                        if s1 - a <= CONTRA_S:
+                            near += 1
+                        else:
+                            deep.append(a)
+                        break
+            if len(deep) > near:
+                return "aired at %s inside a muted break (%d of %d late airings mid-break)" \
+                    % (hms(deep[0]), len(deep), len(deep) + near)
+            return None
         for a in airings:
             for u in self.user:
                 if u["muted"] == (kind == "end") and a < u["t"] <= a + CONTRA_S:
                     return "aired at %s, %d s before a user %s" % (hms(a), u["t"] - a,
                                                                     "mute" if u["muted"] else "unmute")
             muted = any(s0 <= a <= s1 for s0, s1 in self.spans)
-            if kind == "end" and any(s0 < a < s1 - CONTRA_S for s0, s1 in self.spans):
-                return "aired at %s inside a muted break" % hms(a)
             if kind == "start" and not muted and a < self.recorded_until - CONTRA_S \
                     and not any(a < s0 <= a + CONTRA_S for s0, s1 in self.spans):
                 return "aired at %s during the programme (sound on, no mute followed)" % hms(a)
@@ -498,6 +605,7 @@ class Learner:
         except (OSError, ValueError):
             cache = {}
         stamps, airings = cache.get("stamps", {}), cache.get("airings", {})
+        scanned = cache.get("scanned", {})       # name -> day -> [t0 of the day's grid, frames scanned]
         todo = [e for e in self.lib.entries if e.get("enabled", True) and e["kind"] in ("start", "end")]
         for day in days:
             stamp = fp.day_stamp(day, sources)
@@ -508,22 +616,34 @@ class Learner:
             tl = self.timeline(day)
             for e in need:
                 d = np.load(os.path.join(self.lib.dir, e["name"] + ".npz"))
-                found = []
-                if len(tl) >= len(d["feat"]):
-                    sc = match.robust_scores(d["feat"], d["weight"], tl.feat, tl.valid)
-                    found = [round(tl.time(p), 2) for p in
-                             match.peaks(sc, e.get("threshold", THRESHOLD), int(10 * fp.RATE))]
-                airings.setdefault(e["name"], {})[day] = found
+                m = len(d["feat"])
+                # A day that only grew (today) is scanned from where the last run stopped, with an
+                # overlap of one template length plus the peak spacing; older airings are kept.
+                prev = scanned.get(e["name"], {}).get(day)
+                start = 0
+                if prev and day in airings.get(e["name"], {}) and abs(prev[0] - tl.t0) < 0.01 and prev[1] <= len(tl):
+                    start = max(0, prev[1] - m - int(12 * fp.RATE))
+                found = [t for t in airings.get(e["name"], {}).get(day, []) if start and t < tl.time(start)]
+                if len(tl) - start >= m:
+                    sc = match.robust_scores(d["feat"], d["weight"], tl.feat[start:], tl.valid[start:])
+                    found += [round(tl.time(start + p), 2) for p in
+                              match.peaks(sc, e.get("threshold", THRESHOLD), int(10 * fp.RATE))]
+                airings.setdefault(e["name"], {})[day] = sorted(found)
+                scanned.setdefault(e["name"], {})[day] = [tl.t0, len(tl)]
             stamps[day] = stamp
         names = {e["name"] for e in todo}
         cache = {"stamps": {d: v for d, v in stamps.items() if d in days},
-                 "airings": {n: {d: v for d, v in a.items() if d in days} for n, a in airings.items() if n in names}}
+                 "airings": {n: {d: v for d, v in a.items() if d in days} for n, a in airings.items() if n in names},
+                 "scanned": {n: {d: v for d, v in a.items() if d in days} for n, a in scanned.items() if n in names}}
         if not self.dry:
             os.makedirs(self.cache_dir, exist_ok=True)
             with open(self.vcache_file + ".tmp", "w") as f:
                 json.dump(cache, f)
             os.replace(self.vcache_file + ".tmp", self.vcache_file)
             self.prune_cache(set(days) | {datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")})
+        # Settle periods from this run's airings (also of templates just enabled or rechecked), so the
+        # unmute markers below are judged by where they could actually act.
+        self.learned_settles = self.learn_settles(self.events_list, cache["airings"])
         own = {}
         for e in todo:
             if not e.get("enabled", True):
@@ -533,7 +653,7 @@ class Learner:
             ts = [t for d in days for t in cache["airings"].get(e["name"], {}).get(d, [])
                   if abs(t - e["source"]) > 5 and self.channel_name_at(t) == e["channel"]]
             own[e["name"]] = sorted(ts)
-            why = self.contradiction(e["kind"], ts)
+            why = self.contradiction(e["kind"], ts, e["channel"])
             if why:
                 out.append("%s disabled: %s" % (e["name"], why))
                 if not self.dry:
@@ -593,7 +713,7 @@ class Learner:
         if tl.valid[piece].mean() < 0.9:
             result["skipped"].append(label + " not recorded")
             return
-        why = self.contradiction(kind, airings)
+        why = self.contradiction(kind, airings, channel)
         if why:
             result["skipped"].append(label + " contradicted: " + why)
             return
@@ -643,7 +763,8 @@ class Learner:
                                 extra={"label_t": s1, "provisional": False, "recurrences": recurrences})
             result["added"].append("%s %.1f s %s" % (name, (e - s) / fp.RATE, how))
             return
-        name = self.lib.add(channel, kind, tl.zones[piece], tl.time(s), origin="learned", threshold=THRESHOLD,
+        name = self.lib.add(channel, kind, tl.zones[piece], tl.time(s), origin="learned",
+                            threshold=SHORT_THRESHOLD if (e - s) < SHORT_S * fp.RATE else THRESHOLD,
                             note="learned from user %s at %s (%s)" % ("mute" if lab["muted"] else "unmute",
                                                                       hms(t), how),
                             extra={"label_t": t, "provisional": not exact, "recurrences": recurrences})
@@ -702,11 +823,17 @@ def main():
     ap.add_argument("--mine", action="store_true", help="also mine mute templates from inside muted breaks")
     ap.add_argument("--history", action="append", default=[],
                     help="older recordings of the same TV (a data directory), used as history only")
+    ap.add_argument("--recheck-ends", action="store_true",
+                    help="re-enable unmute markers that the old validation rules disabled (aired inside a "
+                         "muted break / before a user mute), so this run judges them again")
     args = ap.parse_args()
     learner = Learner(os.path.expanduser(args.data), dry_run=args.dry_run, templates_dir=args.templates,
                       mine=args.mine, history=args.history)
     if args.all:
         learner.state = {"labels_done": 0.0, "feedback_done": 0.0}
+    if args.recheck_ends:
+        for name in learner.recheck_ends():
+            print("recheck: " + name)
     results = learner.run()
     for r in results:
         print("%s -> %d %s template(s)%s" % (r["label"], len(r["added"]), r["kind"],

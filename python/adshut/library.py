@@ -29,6 +29,7 @@ from adshut import fp
 
 KINDS = ("start", "end", "boundary")
 REVIEW = "review.json"
+CHANNELS = "channels.json"   # per-channel parameters the learner publishes: {name: {"settle_s": s, ...}}
 
 
 def load_review(tpl_dir):
@@ -70,6 +71,25 @@ class Library:
         apply_review(self.entries, self.dir)
         self.loaded = {}
         self.mtime = os.path.getmtime(self.index_file) if os.path.exists(self.index_file) else 0
+
+    def channels(self):
+        try:
+            with open(os.path.join(self.dir, CHANNELS)) as f:
+                c = json.load(f)
+            return c if isinstance(c, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def settle(self, channel, default=None):
+        """The channel's learned settle period (s), or default."""
+        v = self.channels().get(channel or "", {}).get("settle_s")
+        return float(v) if isinstance(v, (int, float)) else default
+
+    def save_channels(self, channels):
+        path = os.path.join(self.dir, CHANNELS)
+        with open(path + ".tmp", "w") as f:
+            json.dump(channels, f, ensure_ascii=False, indent=1, sort_keys=True)
+        os.replace(path + ".tmp", path)
 
     def changed_on_disk(self):
         return os.path.exists(self.index_file) and os.path.getmtime(self.index_file) != self.mtime

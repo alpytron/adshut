@@ -9,18 +9,16 @@ an ident followed by different ads each time yields the ident at its true length
 segments() splits the window wherever the set of recurrences covering it changes, so an ident
 and the ad after it (which may recur elsewhere on its own) come out as separate segments.
 """
-from collections import defaultdict
-
 import numpy as np
 
 from adshut import fp
 from adshut import match
 
 FRAME_MATCH = 0.85     # frames this similar count as the same picture
-MIN_RUN = 8            # grid frames (1.6 s): shorter agreement is coincidence
+MIN_RUN = 5            # grid frames (1 s): shorter agreement is coincidence (channels use 1 s stings)
 MAX_STEP_GAP = 3       # grid frames a run may skip (unsampled or poorly matching frames)
 EDGE_TRIM = 1          # run ends jitter by a frame; trimmed before segmenting
-MIN_SEGMENT = 8        # grid frames (1.6 s): shortest segment worth a template
+MIN_SEGMENT = 5        # grid frames (1 s): shortest segment worth a template
 USABLE_WEIGHT = 0.5    # featureless frames (black, one colour) all look alike
 HIST_BLOCK = 20000     # history frames correlated at once (memory)
 STATIC_SIM = 0.97      # mean similarity of consecutive frames above which a stretch is a still card
@@ -48,28 +46,39 @@ def runs(win_feat, win_ok, tl, hist_ok):
         ii.append(i)
         jj.append(cols[a + lo + j])
     i, j = np.concatenate(ii), np.concatenate(jj)
-    by_offset = defaultdict(set)
-    for a, b in zip(i, j):
-        by_offset[b - a].add(int(a))
-    out = []
-    for d in sorted(by_offset):
-        # Neighbouring offsets belong to the same diagonal: sampling jitter shifts it by a step.
-        ii = sorted(by_offset[d] | by_offset.get(d - 1, set()) | by_offset.get(d + 1, set()))
-        start = prev = ii[0]
-        for x in ii[1:] + [None]:
-            if x is not None and x - prev <= MAX_STEP_GAP:
-                prev = x
-                continue
-            if prev - start + 1 >= MIN_RUN:
-                out.append((start, prev, start + d))
-            if x is not None:
-                start = prev = x
-    # The +-1 offset merge reports a diagonal up to three times; keep the longest of each.
-    out.sort(key=lambda r: -(r[1] - r[0]))
-    kept = []
-    for r in out:
-        if not any(abs(r[0] - k[0]) <= 3 and abs(r[2] - k[2]) <= 3 for k in kept):
-            kept.append(r)
+    if not len(i):
+        return []
+    # Runs along each diagonal (offset d = j - i), vectorised: a diagonal at offset d also takes
+    # the hits at d - 1 and d + 1 (sampling jitter shifts it by a step).
+    d = j - i
+    keys = np.unique(d)
+    D = np.concatenate([d - 1, d, d + 1])
+    I = np.concatenate([i, i, i])
+    present = np.isin(D, keys)
+    D, I = D[present], I[present]
+    order = np.lexsort((I, D))
+    D, I = D[order], I[order]
+    first = np.ones(len(D), bool)
+    first[1:] = (D[1:] != D[:-1]) | (I[1:] != I[:-1])
+    D, I = D[first], I[first]
+    brk = np.ones(len(D), bool)
+    brk[1:] = (D[1:] != D[:-1]) | (I[1:] - I[:-1] > MAX_STEP_GAP)
+    starts = np.flatnonzero(brk)
+    ends = np.r_[starts[1:] - 1, len(D) - 1]
+    good = I[ends] - I[starts] + 1 >= MIN_RUN
+    w0, w1, h0 = I[starts][good], I[ends][good], I[starts][good] + D[starts][good]
+    # The +-1 offset merge reports a diagonal up to three times; keep the longest of each
+    # (runs within 3 frames in both window and history are the same; buckets of 4 find them).
+    order = np.argsort(-(w1 - w0), kind="stable")
+    kept, buckets = [], {}
+    for k in order:
+        r = (int(w0[k]), int(w1[k]), int(h0[k]))
+        bw, bh = r[0] // 4, r[2] // 4
+        if any(abs(r[0] - q[0]) <= 3 and abs(r[2] - q[2]) <= 3
+               for x in (bw - 1, bw, bw + 1) for y in (bh - 1, bh, bh + 1) for q in buckets.get((x, y), ())):
+            continue
+        kept.append(r)
+        buckets.setdefault((bw, bh), []).append(r)
     return kept
 
 

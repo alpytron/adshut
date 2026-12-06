@@ -189,7 +189,7 @@ public final class Detector {
             breakSince = t;
             startedBy = "detector";
             out.add(new Action(Action.MUTE, t, tp.name, null, 0, "mute marker"));
-        } else if ("end".equals(tp.kind) && inBreak && t - breakSince > SETTLE_S) {
+        } else if ("end".equals(tp.kind) && inBreak && t - breakSince > settleS) {
             reset();
             out.add(new Action(Action.UNMUTE, t, tp.name, null, 0, "unmute marker"));
         }
@@ -206,6 +206,10 @@ public final class Detector {
      * Unmute markers end either kind of break regardless.
      */
     public boolean endUserBreaks;
+
+    /** Unmute markers count only once a break has run this long; learned per channel (library). */
+    public double settleS = SETTLE_S;
+    public static final double DEFAULT_SETTLE_S = SETTLE_S;
 
     /** Ends the break; unmutes if the detector muted (or the user, with endUserBreaks). */
     private void failOpen(double t, String reason, List<Action> out) {

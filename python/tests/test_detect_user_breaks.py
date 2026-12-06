@@ -32,5 +32,15 @@ class UserBreaks(unittest.TestCase):
         self.assertEqual([a["action"] for a in d.stop(3.0)], ["unmute"])
 
 
+class Settle(unittest.TestCase):
+    def test_unmute_marker_waits_for_channel_settle(self):
+        d = detect.Detector()
+        d.settle_s = 60
+        d.in_break, d.break_since, d.started_by = True, 0.0, "detector"
+        self.assertEqual(d._on_hit("end", "x", 30.0), [])          # bumper at the start of the break
+        self.assertTrue(d.in_break)
+        self.assertEqual([a["action"] for a in d._on_hit("end", "x", 61.0)], ["unmute"])
+
+
 if __name__ == "__main__":
     unittest.main()
