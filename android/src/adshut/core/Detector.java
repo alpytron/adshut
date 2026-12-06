@@ -94,6 +94,15 @@ public final class Detector {
         }
     }
 
+    /** AdShut switched off: ends a break, giving the sound back if the detector took it. */
+    public List<Action> stop(double t) {
+        List<Action> out = new ArrayList<Action>();
+        if (inBreak) {
+            failOpen(t, "switched off", out);
+        }
+        return out;
+    }
+
     /** Call regularly even without frames, so a stalled picture still ends a break. */
     public List<Action> tick(double t) {
         List<Action> out = new ArrayList<Action>();

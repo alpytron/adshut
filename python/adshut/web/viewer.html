@@ -551,7 +551,7 @@ function appName(app) {
 
 // ------------------------------------------------------------------ events
 const EV_GROUPS = { all: () => true, detector: e => e.type === "detector", sound: e => e.type === "mute",
-  channel: e => e.type === "channel", tv: e => ["power", "app", "capture", "calibration", "camera"].includes(e.type) };
+  channel: e => e.type === "channel", tv: e => ["power", "app", "capture", "calibration", "camera", "adshut"].includes(e.type) };
 $("lfil").innerHTML = Object.keys(EV_GROUPS).map(k => `<button data-g="${k}" class="${k === "all" ? "on" : ""}">${k}</button>`).join("");
 $("lfil").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.evFilter = b.dataset.g;
   $("lfil").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); renderEvents(); };
@@ -565,6 +565,7 @@ function evText(e) {
     case "detector":
       if (e.action === "hit") return `hit <b style="color:${e.template_kind === "start" ? "var(--det)" : e.template_kind === "end" ? "var(--end)" : "var(--dim)"}">${esc(e.template_kind)}</b> ${(+e.score).toFixed(2)} <small>${esc(e.template)}</small>`;
       return `detector <b>${esc(e.action)}</b> · ${esc(e.reason || "")}${e.mode && e.mode !== "active" ? " (" + esc(e.mode) + ")" : ""} <small>${esc(e.template || "")}</small>`;
+    case "adshut": return e.on ? "<b style='color:var(--end)'>AdShut switched on</b>" : "<b style='color:var(--det)'>AdShut switched off</b>";
     case "camera": return e.ok ? "<b style='color:var(--end)'>camera back</b>" : `<b style='color:var(--det)'>camera problem</b> <small>${esc(e.error || "")}</small>`;
     case "capture": return e.on ? "camera on" : `camera off <small>${e.frames ?? ""} frames</small>`;
     case "calibration": return `calibration ${esc(e.change)}${e.shift != null ? ` <small>shift ${(+e.shift).toFixed(3)}</small>` : ""}`;

@@ -87,6 +87,10 @@ class Detector:
         elif muted and not self.in_break:
             self.in_break, self.break_since, self.started_by = True, t, "user"
 
+    def stop(self, t):
+        """AdShut switched off: ends a break, giving the sound back if the detector took it."""
+        return self._fail_open(t, "switched off") if self.in_break else []
+
     def tick(self, t):
         """Call regularly even without frames, so a stalled picture still ends a break."""
         if self.in_break and self.last_t is not None and t - self.last_t > GAP_S:

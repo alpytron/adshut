@@ -26,7 +26,7 @@ import java.net.URLEncoder;
 
 /**
  * Settings of the live loop, for the remote: template server URL, this TV's id and token,
- * detector mode, toasts and whether camera pictures may be served on the local network. "Test connection" tries the values as entered before saving.
+ * the on/off switch (applied at once), detector mode, toasts and whether camera pictures may be served on the local network. "Test connection" tries the values as entered before saving.
  * The token is never shown; an empty token field keeps the stored one. The same settings can
  * also be changed over HTTP (/config), e.g. to paste a long token from a computer.
  */
@@ -49,6 +49,24 @@ public class SettingsActivity extends Activity {
         col.setBackgroundColor(0xff181818);
 
         col.addView(text("AdShut · settings", 30, Color.WHITE));
+        // The on/off switch takes effect at once (no Save needed), like ▲ on the setup screen.
+        final CheckBox on = new CheckBox(this);
+        on.setText("AdShut on: mute ad breaks automatically");
+        on.setTextColor(Color.WHITE);
+        on.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        on.setChecked(!cfg.paused());
+        on.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                CamService svc = CamService.instance();
+                if (svc != null) {
+                    svc.setPaused(!checked);
+                } else {
+                    cfg.setPaused(!checked);
+                }
+            }
+        });
+        col.addView(on);
         col.addView(label("Template server URL"));
         server = edit(cfg.server(), "e.g. http://192.168.1.10:8766", InputType.TYPE_TEXT_VARIATION_URI);
         col.addView(server);

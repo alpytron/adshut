@@ -40,7 +40,7 @@ import adshut.core.Setup;
  * camera is being aimed. The camera view, the measured outline, readouts and hints sit in a
  * central panel, away from the screen's edges, which must stay part of the pattern.
  *
- * Remote: OK saves the measured corners, LEFT/RIGHT switches between the camera view and the
+ * Remote: OK saves the measured corners, UP switches AdShut off and on, LEFT/RIGHT switches between the camera view and the
  * straightened view (what the detector sees), BACK leaves. The service keeps running.
  */
 public class MainActivity extends Activity implements CamService.SetupSink {
@@ -95,6 +95,14 @@ public class MainActivity extends Activity implements CamService.SetupSink {
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_MENU) {
             startActivity(new Intent(this, SettingsActivity.class));
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {          // the on/off switch
+            CamService s = CamService.instance();
+            if (s != null) {
+                s.setPaused(!s.paused());
+                say(s.paused() ? "AdShut is OFF: nothing is muted automatically" : "AdShut is ON");
+            }
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -306,6 +314,13 @@ public class MainActivity extends Activity implements CamService.SetupSink {
             if (s != null) {
                 JSONObject st = s.liveStatus();
                 ty += lh * 0.5f;
+                if (s.paused()) {
+                    int col = text.getColor();
+                    text.setColor(0xffff5252);
+                    cv.drawText("AdShut is OFF (▲ to switch on)", tx, ty, text);
+                    text.setColor(col);
+                    ty += lh;
+                }
                 cv.drawText("Mode " + st.optString("mode") + ",  templates " + st.optInt("templates")
                         + String.format(",  %.0f ms per frame", st.optDouble("ms_per_frame")), tx, ty, text);
                 ty += lh;
@@ -328,7 +343,7 @@ public class MainActivity extends Activity implements CamService.SetupSink {
             text.setColor(0xff9e9e9e);
             text.setTextSize(H * 0.022f);
             cv.drawText((straightened ? "Showing what the detector sees. " : "Blue dashed: saved corners. ")
-                            + "OK: save corners · ◀ ▶: camera / straightened view · ▼: settings · BACK: leave",
+                            + "OK: save corners · ▲: AdShut on/off · ◀ ▶: camera / straightened view · ▼: settings · BACK: leave",
                     pv.left, panel.bottom - pad, text);
             postInvalidateDelayed(FLIP_MS - now % FLIP_MS + 5);   // next pattern change
         }

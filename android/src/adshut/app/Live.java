@@ -82,7 +82,9 @@ final class Live implements TvWatch.Listener, Sync.Listener {
     /** True when frames should be processed: TV awake, the Live TV screen itself in front. */
     boolean wanted() {
         String why = null;
-        if (!watch.isAwake()) {
+        if (cfg.paused()) {
+            why = "switched off";
+        } else if (!watch.isAwake()) {
             why = "TV asleep";
         } else if (!LIVE_PKG.equals(watch.app())) {
             why = "not Live TV: " + watch.app();
@@ -162,6 +164,10 @@ final class Live implements TvWatch.Listener, Sync.Listener {
         if (!wanted()) {
             stopCapture(t);
         }
+        if (cfg.paused()) {
+            handle(det.stop(t));      // sound back if the detector had muted, then nothing more
+            return;
+        }
         if (!"off".equals(cfg.mode())) {
             syncChannel(t);
             handle(det.tick(t));
@@ -237,7 +243,8 @@ final class Live implements TvWatch.Listener, Sync.Listener {
                 : "unmute marker".equals(reason) ? "closing"
                 : "picture lost".equals(reason) ? "no picture"
                 : "break too long".equals(reason) ? "timeout"
-                : "channel changed".equals(reason) ? "channel change" : reason;
+                : "channel changed".equals(reason) ? "channel change"
+                : "switched off".equals(reason) ? "AdShut off" : reason;
         String name = channel == null ? "" : channel.replaceAll("\\s+HD$", "").trim();
         return (mute ? "🔇 " : "🔊 ") + (name.length() > 0 ? name + " · " : "") + what;
     }

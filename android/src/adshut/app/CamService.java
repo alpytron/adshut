@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * serves camera frames and the TV's state over HTTP. The camera is open while the live loop
  * wants frames or somebody is asking for them.
  *
- *   GET /config[?key=value&...]  show or change settings (server, tv, token, mode, toasts, corners)
+ *   GET /config[?key=value&...]  show or change settings (server, tv, token, mode, paused, toasts, corners)
  *   GET /live                    live loop status (JSON)
  *   GET /shot.jpg              one current frame   } only with "share the camera picture" on
  *   GET /stream.mjpg           multipart MJPEG stream } (TV settings screen), else 403
@@ -116,6 +116,8 @@ public class CamService extends Service {
     private volatile long lastFrameAt;
     private volatile String cameraProblem = "";
     private long wantedSince, lastWarn;
+    private long lastRefresh;    // when StartActivity was last opened to get the camera back
+    static final long CAM_REFRESH_EVERY_MS = 10 * 60000;
 
     private final Object frameLock = new Object();
     private byte[] latestJpeg;
@@ -281,18 +283,59 @@ public class CamService extends Service {
             if (cameraProblem.isEmpty()) {
                 cameraEvent(false, problem);
             }
+            cameraProblem = problem;
+            if (lastRefresh == 0 || now - lastRefresh > CAM_REFRESH_EVERY_MS) {
+                // After a power-on the system may have restarted this service in the background,
+                // and Android 11 then denies it the camera. Showing an activity of ours for a
+                // moment (what opening the app by hand does) restores it; warn only if not.
+                lastRefresh = now;
+                Log.i(TAG, "camera problem (" + problem + "): reopening through StartActivity");
+                try {
+                    startActivity(new Intent(this, StartActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "could not open the start activity: " + e);
+                }
+                camHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        stopCamera();
+                        lastFailure = 0;   // reopen at once, with the access the activity gives
+                    }
+                });
+                return;
+            }
             if (lastWarn == 0 || now - lastWarn > CAM_WARN_EVERY_MS) {
                 lastWarn = now;
                 toast("AdShut: " + problem + " \u2013 ads are not muted.\n"
                         + "Check the webcam. If USB debugging is on, switch it off and restart the TV.");
             }
-            cameraProblem = problem;
         } else if (!cameraProblem.isEmpty() && now - lastFrameAt < 5000) {
             cameraProblem = "";
             lastWarn = 0;
+            lastRefresh = 0;
             cameraEvent(true, null);
             toast("AdShut: camera is back");
         }
+    }
+
+    /** The on/off switch (setup screen, settings, /config?paused=): logged and confirmed on screen. */
+    void setPaused(boolean paused) {
+        if (cfg.paused() == paused) {
+            return;
+        }
+        cfg.setPaused(paused);
+        try {
+            dlog.event(System.currentTimeMillis() / 1000.0, "adshut",
+                    new org.json.JSONObject().put("on", !paused));
+        } catch (Exception e) {
+            Log.w(TAG, "adshut event: " + e);
+        }
+        toast(paused ? "AdShut is off: no automatic muting" : "AdShut is on");
+    }
+
+    boolean paused() {
+        return cfg.paused();
     }
 
     private void cameraEvent(boolean ok, String error) {
@@ -590,8 +633,13 @@ public class CamService extends Service {
                 if (eq <= 0) {
                     continue;
                 }
-                String msg = cfg.set(URLDecoder.decode(kv.substring(0, eq), "UTF-8"),
-                        URLDecoder.decode(kv.substring(eq + 1), "UTF-8"));
+                String key = URLDecoder.decode(kv.substring(0, eq), "UTF-8");
+                String value = URLDecoder.decode(kv.substring(eq + 1), "UTF-8");
+                if (key.equals("paused")) {               // logged and confirmed on screen
+                    setPaused(value.equals("1") || value.equals("true"));
+                    continue;
+                }
+                String msg = cfg.set(key, value);
                 if (msg != null) {
                     err.append(msg).append("; ");
                 }
