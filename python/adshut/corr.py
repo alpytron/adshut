@@ -27,22 +27,26 @@ STATIC_SIM = 0.97      # mean similarity of consecutive frames above which a str
 
 
 def runs(win_feat, win_ok, tl, hist_ok):
-    """Diagonal runs between a window and one timeline: list of (w_start, w_end, h_start)."""
-    if not hist_ok.any() or not win_ok.any():
+    """Diagonal runs between a window and one timeline: list of (w_start, w_end, h_start).
+
+    Only history frames with hist_ok are compared: they are gathered into blocks (a whole day
+    at once would be several hundred MB) and the hits mapped back to their grid positions.
+    Gaps, other channels and featureless pictures cost nothing; the +-SLACK max filter runs
+    over the gathered columns, which only differs from the full grid right at a gap's edge.
+    """
+    cols = np.flatnonzero(np.asarray(hist_ok))
+    if not len(cols) or not win_ok.any():
         return []
-    # (window, history) similarity in column blocks: a minute's window against a whole day
-    # would otherwise be several hundred MB, twice over with the max filter.
-    n, r = len(tl.feat), match.SLACK
+    r = match.SLACK
     ii, jj = [], []
-    for c0 in range(0, n, HIST_BLOCK):
-        a, b = max(0, c0 - r), min(n, c0 + HIST_BLOCK + r)          # +-r context for the filter
-        sim = match._max_filter(win_feat @ np.asarray(tl.feat[a:b]).T, r)
+    for c0 in range(0, len(cols), HIST_BLOCK):
+        a, b = max(0, c0 - r), min(len(cols), c0 + HIST_BLOCK + r)   # +-r context for the filter
+        sim = match._max_filter(win_feat @ np.asarray(tl.feat[cols[a:b]]).T, r)
         sim[~win_ok] = 0
-        sim[:, ~np.asarray(hist_ok[a:b])] = 0
-        lo, hi = c0 - a, c0 - a + min(HIST_BLOCK, n - c0)
+        lo, hi = c0 - a, c0 - a + min(HIST_BLOCK, len(cols) - c0)
         i, j = np.nonzero(sim[:, lo:hi] > FRAME_MATCH)
         ii.append(i)
-        jj.append(j + c0)
+        jj.append(cols[a + lo + j])
     i, j = np.concatenate(ii), np.concatenate(jj)
     by_offset = defaultdict(set)
     for a, b in zip(i, j):
@@ -69,19 +73,22 @@ def runs(win_feat, win_ok, tl, hist_ok):
     return kept
 
 
-def recurrences(win_feat, win_ok, timelines, exclude):
+def recurrences(win_feat, win_ok, timelines, exclude, masks=None):
     """Other airings of window material: list of (w_start, w_end, epoch the airing of w_start began).
 
     One airing often yields several nearly parallel runs (camera jitter, still frames); runs that
     overlap in both the window and the history are merged into one airing.
     exclude: (t0, t1) epoch span of the history left out (the break the window belongs to).
+    masks: optional boolean array per timeline, the frames worth comparing (e.g. the channel's).
     """
     found = []
-    for tl in timelines:
+    for k, tl in enumerate(timelines):
         if not len(tl):
             continue
         times = tl.t0 + np.arange(len(tl)) / fp.RATE
         ok = tl.valid & (tl.weight >= USABLE_WEIGHT) & ~((times >= exclude[0]) & (times <= exclude[1]))
+        if masks is not None and masks[k] is not None:
+            ok &= masks[k]
         for w0, w1, h0 in runs(win_feat, win_ok, tl, ok):
             found.append([w0, w1, float(times[h0])])
     merged = True
