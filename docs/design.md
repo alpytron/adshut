@@ -88,7 +88,7 @@ not in break --mute marker ("start")--> in break --unmute marker ("end")--> not 
 
 ## Learning (`python/adshut/learn.py`)
 
-Runs on the template server every 10 minutes, once per TV, all TVs sharing one template
+Runs on the template server every 3 minutes, once per TV, all TVs sharing one template
 library. The labels are the viewer's own mute and unmute presses.
 
 - **Press lag**: the viewer's presses come 40–80 s after the clip that triggered them, so the
