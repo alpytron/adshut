@@ -22,6 +22,7 @@ MAX_STEP_GAP = 3       # grid frames a run may skip (unsampled or poorly matchin
 EDGE_TRIM = 1          # run ends jitter by a frame; trimmed before segmenting
 MIN_SEGMENT = 8        # grid frames (1.6 s): shortest segment worth a template
 USABLE_WEIGHT = 0.5    # featureless frames (black, one colour) all look alike
+HIST_BLOCK = 20000     # history frames correlated at once (memory)
 STATIC_SIM = 0.97      # mean similarity of consecutive frames above which a stretch is a still card
 
 
@@ -29,11 +30,20 @@ def runs(win_feat, win_ok, tl, hist_ok):
     """Diagonal runs between a window and one timeline: list of (w_start, w_end, h_start)."""
     if not hist_ok.any() or not win_ok.any():
         return []
-    sim = win_feat @ tl.feat.T                                   # (window, history)
-    sim = match._max_filter(sim, match.SLACK)
-    sim[~win_ok] = 0
-    sim[:, ~hist_ok] = 0
-    i, j = np.nonzero(sim > FRAME_MATCH)
+    # (window, history) similarity in column blocks: a minute's window against a whole day
+    # would otherwise be several hundred MB, twice over with the max filter.
+    n, r = len(tl.feat), match.SLACK
+    ii, jj = [], []
+    for c0 in range(0, n, HIST_BLOCK):
+        a, b = max(0, c0 - r), min(n, c0 + HIST_BLOCK + r)          # +-r context for the filter
+        sim = match._max_filter(win_feat @ np.asarray(tl.feat[a:b]).T, r)
+        sim[~win_ok] = 0
+        sim[:, ~np.asarray(hist_ok[a:b])] = 0
+        lo, hi = c0 - a, c0 - a + min(HIST_BLOCK, n - c0)
+        i, j = np.nonzero(sim[:, lo:hi] > FRAME_MATCH)
+        ii.append(i)
+        jj.append(j + c0)
+    i, j = np.concatenate(ii), np.concatenate(jj)
     by_offset = defaultdict(set)
     for a, b in zip(i, j):
         by_offset[b - a].add(int(a))

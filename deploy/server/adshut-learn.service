@@ -7,3 +7,8 @@ Environment=PYTHONPATH=%h/adshut/python
 EnvironmentFile=-%h/.config/adshut/env
 ExecStart=%h/adshut/deploy/server/learn-all.sh
 Nice=10
+# Never let the learner push a small server into swap (it shares the box with other services).
+# Day timelines are memory-mapped from DATA/cache, so it runs well within this.
+MemoryHigh=1200M
+MemoryMax=1500M
+MemorySwapMax=0

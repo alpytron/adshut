@@ -30,8 +30,20 @@ checkerboard (one change per second). The TV screen is then the only thing chang
 camera's view, and its outline is measured every 4 s while the camera is aimed. A panel shows
 the camera view with the measured outline, readouts (screen width in the picture, viewing
 angles, brightness, overexposure) and plain-language hints. Remote: OK saves the corners
-(median of the last three measurements), LEFT/RIGHT shows the straightened view, DOWN or MENU
-opens the settings, BACK leaves. The live loop pauses while the setup screen is open.
+(median of the last three measurements), UP switches AdShut off and on, LEFT/RIGHT shows the
+straightened view, DOWN or MENU opens the settings, BACK leaves. The live loop pauses while the
+setup screen is open.
+
+**On/off switch:** UP on the setup screen, the first checkbox of the settings screen (applied at
+once) or `/config?paused=1|0`. Switched off, the app gives back any sound the detector took,
+closes the camera and records nothing until it is switched on again; the choice survives
+restarts and is logged as an `adshut` event (`on: true|false`).
+
+**Camera watchdog:** when Live TV is on but no frames arrive for 30 s, the app first opens its
+invisible start activity for a moment (after a power-on Android 11 may have restarted the
+service in the background without camera access; this is what opening the app by hand fixes)
+and reopens the camera. If frames still do not come, a toast warns every 5 minutes that ads
+are not muted. Problems and recoveries are logged as `camera` events.
 
 ## Fingerprints and features
 
@@ -71,7 +83,7 @@ not in break --mute marker ("start")--> in break --unmute marker ("end")--> not 
 
 ## Learning (`python/adshut/learn.py`)
 
-Runs on the template server every few minutes, once per TV, all TVs sharing one template
+Runs on the template server every 10 minutes, once per TV, all TVs sharing one template
 library. The labels are the viewer's own mute and unmute presses.
 
 - **Exact templates** (`corr.py`): the 40 s before a mute (20 s before an unmute) are correlated
@@ -102,6 +114,13 @@ library. The labels are the viewer's own mute and unmute presses.
   breaks first), because every template costs the TV time on every frame.
 - **Feedback**: a detector action reversed within 30 s is a strike for the template that caused
   it; one that stands is a success. A template with more strikes than successes is disabled.
+
+**Memory:** a day's timeline (features on the 5 fps grid) is a few hundred MB. Each day is built
+once into `DATA/tvs/<id>/cache/` and memory-mapped after that (rebuilt when its recording grows),
+so the pages are file cache the kernel can drop; features and history correlation are computed
+in blocks. Validation caches every template's airings per day (`cache/validate.json`) and only
+scans days whose recording changed and templates not yet checked against a day. The systemd
+unit caps the learner at 1.5 GB without swap.
 
 A learner run publishes the library index once, at its end, so TVs never download templates
 that validation or the cap have not yet checked. `learn.py --history DIR` adds older recordings
@@ -177,7 +196,7 @@ more than the server already holds.
 | `/events?since=N&wait=S` | state changes after event N; waits up to S s (max 55) for one |
 | `/mute?on=1` / `on=0` | mutes / unmutes; optional `&note=` is shown as a toast |
 | `/toast?text=` | shows a toast |
-| `/config[?key=value…]` | shows or changes settings (server, tv, token, mode, toasts, corners) |
+| `/config[?key=value…]` | shows or changes settings (server, tv, token, mode, paused, toasts, corners) |
 | `/live`, `/status` | live loop and camera status (JSON) |
 | `/shot.jpg`, `/stream.mjpg` | camera pictures, **only** if "share the camera picture" is ticked on the TV's settings screen; otherwise 403 |
 

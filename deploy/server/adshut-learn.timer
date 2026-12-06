@@ -1,9 +1,9 @@
 [Unit]
-Description=Run the AdShut learner every few minutes
+Description=Run the AdShut learner every 10 minutes
 
 [Timer]
 OnBootSec=3min
-OnUnitActiveSec=3min
+OnUnitActiveSec=10min
 
 [Install]
 WantedBy=timers.target

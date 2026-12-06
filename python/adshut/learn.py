@@ -65,6 +65,7 @@ gets a strike, one that stood a success; a template with more strikes than succe
 import argparse
 import json
 import os
+import re
 import time
 from datetime import datetime
 
@@ -104,6 +105,7 @@ MINE_THRESHOLD = 0.9
 MAX_MINED = 25          # enabled mined templates per channel
 
 STATE = "learn_state.json"
+VALIDATE_CACHE = "validate.json"
 
 
 def hms(t):
@@ -177,14 +179,27 @@ class Learner:
         except (OSError, ValueError):
             self.state = {"labels_done": 0.0, "feedback_done": 0.0}
         self.timelines = {}
+        self.cache_dir = os.path.join(data, "cache")
+        self.vcache_file = os.path.join(self.cache_dir, VALIDATE_CACHE)
 
     def timeline(self, day):
+        """The day's timeline, memory-mapped from DATA/cache (built there when the day changed)."""
         if day not in self.timelines:
-            parts = [fp.load_records(day, d) for d in [self.data] + self.extra
-                     if os.path.exists(os.path.join(d, "fp", day + ".bin"))]
-            recs = np.concatenate(parts) if parts else np.zeros(0, fp.REC)
-            self.timelines[day] = fp.Timeline(recs[np.argsort(recs["t"], kind="stable")])
+            self.timelines[day] = fp.day_timeline(day, [self.data] + self.extra, self.cache_dir)
         return self.timelines[day]
+
+    def prune_cache(self, keep_days):
+        """Drops cached timelines of days no longer looked at."""
+        try:
+            names = os.listdir(self.cache_dir)
+        except OSError:
+            return
+        for f in names:
+            if re.match(r"^\d{4}-\d{2}-\d{2}\.", f) and f[:10] not in keep_days:
+                try:
+                    os.remove(os.path.join(self.cache_dir, f))
+                except OSError:
+                    pass
 
     def events(self):
         """This TV's events, preceded by those of the --history recordings from before they start."""
@@ -303,10 +318,13 @@ class Learner:
                 if not self.dry:
                     self.disable(e["name"], "over the cap of %d mined templates" % MAX_MINED)
 
-    def history(self):
+    def history_days(self):
         days = sorted({f[:-4] for d in [self.data] + self.extra if os.path.isdir(os.path.join(d, "fp"))
                        for f in os.listdir(os.path.join(d, "fp")) if f.endswith(".bin")})
-        return [self.timeline(d) for d in days[-HISTORY_DAYS:]]
+        return days[-HISTORY_DAYS:]
+
+    def history(self):
+        return [self.timeline(d) for d in self.history_days()]
 
     def learn_from(self, lab, first):
         """Exact templates if the material recurs; else, on first sight, provisional pieces."""
@@ -412,23 +430,53 @@ class Learner:
         return None
 
     def validate(self):
-        """Re-checks every enabled template's airings in the whole recording; returns what it disabled."""
+        """Re-checks every enabled template's airings in the whole recording; returns what it disabled.
+
+        Airings are cached per template and day (DATA/cache/validate.json): only days whose
+        recording grew and templates not yet checked against a day are scanned, one day at a
+        time, so a run reads each changed day once instead of once per template.
+        """
         out = []
-        timelines = self.history()
-        for e in list(self.lib.entries):
-            if not e.get("enabled", True) or e["kind"] not in ("start", "end"):
+        days = self.history_days()
+        sources = [self.data] + self.extra
+        try:
+            with open(self.vcache_file) as f:
+                cache = json.load(f)
+        except (OSError, ValueError):
+            cache = {}
+        stamps, airings = cache.get("stamps", {}), cache.get("airings", {})
+        todo = [e for e in self.lib.entries if e.get("enabled", True) and e["kind"] in ("start", "end")]
+        for day in days:
+            stamp = fp.day_stamp(day, sources)
+            fresh = stamps.get(day) == stamp
+            need = [e for e in todo if not (fresh and day in airings.get(e["name"], {}))]
+            if not need:
                 continue
-            d = np.load(os.path.join(self.lib.dir, e["name"] + ".npz"))
-            airings = []
-            for tl in timelines:
-                if len(tl) < len(d["feat"]):
-                    continue
-                sc = match.robust_scores(d["feat"], d["weight"], tl.feat, tl.valid)
-                for p in match.peaks(sc, e.get("threshold", THRESHOLD), int(10 * fp.RATE)):
-                    t = tl.time(p)
-                    if abs(t - e["source"]) > 5:
-                        airings.append(t)
-            why = self.contradiction(e["kind"], airings)
+            tl = self.timeline(day)
+            for e in need:
+                d = np.load(os.path.join(self.lib.dir, e["name"] + ".npz"))
+                found = []
+                if len(tl) >= len(d["feat"]):
+                    sc = match.robust_scores(d["feat"], d["weight"], tl.feat, tl.valid)
+                    found = [round(tl.time(p), 2) for p in
+                             match.peaks(sc, e.get("threshold", THRESHOLD), int(10 * fp.RATE))]
+                airings.setdefault(e["name"], {})[day] = found
+            stamps[day] = stamp
+        names = {e["name"] for e in todo}
+        cache = {"stamps": {d: v for d, v in stamps.items() if d in days},
+                 "airings": {n: {d: v for d, v in a.items() if d in days} for n, a in airings.items() if n in names}}
+        if not self.dry:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            with open(self.vcache_file + ".tmp", "w") as f:
+                json.dump(cache, f)
+            os.replace(self.vcache_file + ".tmp", self.vcache_file)
+            self.prune_cache(set(days) | {datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")})
+        for e in todo:
+            if not e.get("enabled", True):
+                continue
+            ts = [t for d in days for t in cache["airings"].get(e["name"], {}).get(d, [])
+                  if abs(t - e["source"]) > 5]
+            why = self.contradiction(e["kind"], ts)
             if why:
                 out.append("%s disabled: %s" % (e["name"], why))
                 if not self.dry:

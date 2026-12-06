@@ -38,8 +38,19 @@ def load_events(data=DATA):
         return [json.loads(line) for line in f if line.strip()]
 
 
+FEATURE_BLOCK = 20000   # frames per block: a whole day at once needs several GB of temporaries
+
+
 def features(z):
     """(n, 9, 16, 3) uint8 -> (n, 432) float32 features and (n,) weights in 0..1."""
+    n, dim = len(z), int(np.prod(z.shape[1:]))
+    if not n:   # a day without recordings; reshape(0, -1, ...) cannot infer the size
+        return np.zeros((0, dim), np.float32), np.zeros(0, np.float32)
+    if n > FEATURE_BLOCK:
+        feat, weight = np.empty((n, dim), np.float32), np.empty(n, np.float32)
+        for a in range(0, n, FEATURE_BLOCK):
+            feat[a:a + FEATURE_BLOCK], weight[a:a + FEATURE_BLOCK] = features(z[a:a + FEATURE_BLOCK])
+        return feat, weight
     z = z.astype(np.float32).reshape(len(z), -1, 3)
     y = z[:, :, 0]
     ym = y.mean(axis=1, keepdims=True)
@@ -75,6 +86,24 @@ class Timeline:
     def __len__(self):
         return len(self.valid)
 
+    # A day's timeline is a few hundred MB of features. Saved once, it is memory-mapped
+    # afterwards: the pages are file cache the kernel can drop, not memory the process holds.
+    PARTS = ("feat", "weight", "valid", "zones")
+
+    def save(self, prefix):
+        for name in self.PARTS:
+            np.save(prefix + "." + name + ".tmp.npy", getattr(self, name))
+        for name in self.PARTS:
+            os.replace(prefix + "." + name + ".tmp.npy", prefix + "." + name + ".npy")
+
+    @classmethod
+    def load(cls, prefix, t0):
+        tl = cls.__new__(cls)
+        tl.t0 = t0
+        for name in cls.PARTS:
+            setattr(tl, name, np.load(prefix + "." + name + ".npy", mmap_mode="r"))
+        return tl
+
     def index(self, epoch):
         return int(round((epoch - self.t0) * RATE))
 
@@ -83,3 +112,38 @@ class Timeline:
 
     def hms(self, i):
         return datetime.fromtimestamp(self.time(i)).strftime("%H:%M:%S.%f")[:10]
+
+
+def day_files(day, sources):
+    return [p for p in (os.path.join(d, "fp", day + ".bin") for d in sources) if os.path.exists(p)]
+
+
+def day_stamp(day, sources):
+    """Changes whenever a recording of the day grows (fingerprint files are append-only)."""
+    return "+".join("%s:%d" % (p, os.path.getsize(p)) for p in day_files(day, sources))
+
+
+def day_timeline(day, sources, cache_dir=None):
+    """The day's recordings from all sources on one timeline; cached in cache_dir if given."""
+    stamp = day_stamp(day, sources)
+    if cache_dir:
+        prefix = os.path.join(cache_dir, day)
+        try:
+            with open(prefix + ".json") as f:
+                meta = json.load(f)
+            if meta["stamp"] == stamp:
+                return Timeline.load(prefix, meta["t0"])
+        except (OSError, ValueError, KeyError):
+            pass
+    parts = [np.fromfile(p, dtype=REC) for p in day_files(day, sources)]
+    recs = np.concatenate(parts) if parts else np.zeros(0, REC)
+    tl = Timeline(recs[np.argsort(recs["t"], kind="stable")])
+    del parts, recs
+    if not cache_dir or not len(tl):
+        return tl
+    os.makedirs(cache_dir, exist_ok=True)
+    tl.save(prefix)
+    with open(prefix + ".json.tmp", "w") as f:
+        json.dump({"stamp": stamp, "t0": tl.t0}, f)
+    os.replace(prefix + ".json.tmp", prefix + ".json")
+    return Timeline.load(prefix, tl.t0)
