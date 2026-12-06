@@ -200,9 +200,16 @@ public final class Detector {
         startedBy = null;
     }
 
-    /** Ends the break; unmutes only if the detector muted. */
+    /**
+     * Whether the safety rules (break too long, channel change, picture lost) also end breaks the
+     * user muted by hand. Off by default: a hand mute may be for a reason of the user's own.
+     * Unmute markers end either kind of break regardless.
+     */
+    public boolean endUserBreaks;
+
+    /** Ends the break; unmutes if the detector muted (or the user, with endUserBreaks). */
     private void failOpen(double t, String reason, List<Action> out) {
-        boolean ours = "detector".equals(startedBy);
+        boolean ours = "detector".equals(startedBy) || (endUserBreaks && "user".equals(startedBy));
         reset();
         if (ours) {
             out.add(new Action(Action.UNMUTE, t, null, null, 0, reason));

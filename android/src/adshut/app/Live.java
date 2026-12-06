@@ -164,6 +164,7 @@ final class Live implements TvWatch.Listener, Sync.Listener {
         if (!wanted()) {
             stopCapture(t);
         }
+        det.endUserBreaks = cfg.unmuteUser();
         if (cfg.paused()) {
             handle(det.stop(t));      // sound back if the detector had muted, then nothing more
             return;

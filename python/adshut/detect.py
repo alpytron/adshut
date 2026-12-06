@@ -45,6 +45,7 @@ class Detector:
         self.in_break = False
         self.break_since = None
         self.started_by = None     # "detector" or "user"
+        self.end_user_breaks = False   # safety rules also end the user's own mutes (Java: endUserBreaks)
         self.last_fired = {}
         self.slots = deque(maxlen=int(BUFFER_S * fp.RATE))   # (feat, weight, valid)
         self.grid_t0 = None
@@ -149,8 +150,8 @@ class Detector:
         self.in_break, self.break_since, self.started_by = False, None, None
 
     def _fail_open(self, t, reason):
-        """Ends the break; unmutes only if the detector muted."""
-        ours = self.started_by == "detector"
+        """Ends the break; unmutes if the detector muted (or the user, with end_user_breaks)."""
+        ours = self.started_by == "detector" or (self.end_user_breaks and self.started_by == "user")
         self._reset()
         return [{"action": "unmute", "t": t, "reason": reason, "template": None}] if ours else []
 

@@ -55,6 +55,11 @@ final class Config {
         p.edit().putBoolean("paused", on).apply();
     }
 
+    /** Safety unmutes (15 min, channel change, picture lost) also end breaks the user muted. */
+    boolean unmuteUser() {
+        return p.getBoolean("unmute_user", false);
+    }
+
     boolean lanFrames() {
         return p.getBoolean("lan_frames", false);
     }
@@ -119,6 +124,8 @@ final class Config {
             e.putString("mode", value);
         } else if (key.equals("paused")) {
             e.putBoolean("paused", value.equals("1") || value.equals("true"));
+        } else if (key.equals("unmute_user")) {
+            e.putBoolean("unmute_user", value.equals("1") || value.equals("true"));
         } else if (key.equals("toasts")) {
             e.putBoolean("toasts", value.equals("1") || value.equals("true"));
         } else if (key.equals("corners")) {
@@ -142,7 +149,7 @@ final class Config {
         JSONObject o = new JSONObject();
         try {
             o.put("server", server()).put("tv", tv()).put("token_set", token().length() > 0)
-                    .put("mode", mode()).put("paused", paused()).put("toasts", toasts()).put("lan_frames", lanFrames()).put("corners", cornersJson(corners()));
+                    .put("mode", mode()).put("paused", paused()).put("unmute_user", unmuteUser()).put("toasts", toasts()).put("lan_frames", lanFrames()).put("corners", cornersJson(corners()));
         } catch (Exception ignored) {
         }
         return o;

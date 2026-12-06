@@ -34,7 +34,7 @@ public class SettingsActivity extends Activity {
     private Config cfg;
     private EditText server, tv, token;
     private RadioGroup mode;
-    private CheckBox toasts, lanFrames;
+    private CheckBox toasts, unmuteUser, lanFrames;
     private TextView result;
     private ScrollView scroll;
 
@@ -102,6 +102,12 @@ public class SettingsActivity extends Activity {
         toasts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         toasts.setChecked(cfg.toasts());
         col.addView(toasts);
+        unmuteUser = new CheckBox(this);
+        unmuteUser.setText("Also give the sound back after breaks I muted myself (after 15 minutes, on a channel change or when the picture is lost)");
+        unmuteUser.setTextColor(Color.WHITE);
+        unmuteUser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        unmuteUser.setChecked(cfg.unmuteUser());
+        col.addView(unmuteUser);
         lanFrames = new CheckBox(this);
         lanFrames.setText("Share the camera picture on the local network (only for a host computer; off keeps every picture on this TV)");
         lanFrames.setTextColor(Color.WHITE);
@@ -185,7 +191,8 @@ public class SettingsActivity extends Activity {
             return;
         }
         String[][] kv = {{"server", serverValue()}, {"tv", tv.getText().toString().trim()},
-                {"mode", modeValue()}, {"toasts", toasts.isChecked() ? "1" : "0"}};
+                {"mode", modeValue()}, {"toasts", toasts.isChecked() ? "1" : "0"},
+                {"unmute_user", unmuteUser.isChecked() ? "1" : "0"}};
         for (String[] p : kv) {
             String e = cfg.set(p[0], p[1]);
             if (e != null) {
